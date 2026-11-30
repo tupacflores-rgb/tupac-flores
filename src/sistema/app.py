@@ -27,7 +27,7 @@ from planta_contrato import EventoSistema, NotaCierre, NotaRecorrida, RespuestaO
 from pydantic import ValidationError
 
 from .config import Config
-from .control import Presupuesto, RegistroConsumo
+from .control import Presupuesto, RegistroConsumo, RegistroDecisiones
 from .deteccion.eventos import construir as construir_eventos
 from .deteccion.sensores import DetectorSostenido
 from .dominio.catalogo import Catalogo
@@ -37,6 +37,7 @@ from .estado import EstadoCompartido, RelojPlanta
 from .fotos import Fotos
 from .integraciones.asr import ClienteAsr
 from .integraciones.enlace import enlace_arriba
+from .integraciones.gemini import ClienteGemini
 from .integraciones.mqtt import ClienteMqtt, Entrante
 from .integraciones.planta_api import PlantaApi
 from .integraciones.vision import ClienteVision
@@ -46,6 +47,7 @@ from .persistencia.journal import Journal
 from .persistencia.salida import Salida
 from .pipeline import Pipeline
 from .respaldo import RespaldoLLM
+from .router import RouterModelos
 from .sincronizacion import Sincronizacion
 from .supervisor import Supervisor
 from .voz.dialogo import Dialogo, Estado, ts_de
@@ -113,6 +115,7 @@ class Agente:
         self.definicion: dict | None = None
         self._catalogo: Catalogo | None = None
         self.consumo = RegistroConsumo(self.base)
+        self.decisiones = RegistroDecisiones(self.base)
         self.fotos = Fotos(
             lambda url: self.api.descargar(url, timeout_s=3.0, reintentos=2), config.fotos_dir, self.base
         )
@@ -128,6 +131,7 @@ class Agente:
                 config.presupuesto_pasos, config.presupuesto_tokens, config.timeout_nota_s
             ),
             registro=self.consumo,
+            registro_decisiones=self.decisiones,
         )
 
         self.tendencia = Tendencia(self.api.historian, lambda: self.catalogo)
@@ -141,6 +145,7 @@ class Agente:
                 config.llm_timeout_s,
                 config.llm_max_tokens,
                 registro=self.consumo,
+                registro_decisiones=self.decisiones,
             )
             if config.llm_url
             else None
@@ -155,7 +160,7 @@ class Agente:
             respaldo=self.respaldo,
         )
         self.pipeline.posterior = self._nota_procesada
-        self.sync = Sincronizacion(self.estado)
+        self.sync = Sincronizacion(self.estado, base=self.base)
         self.dialogo.al_confirmar = self.al_confirmar_parte
 
         # Ganchos de entrada (se reemplazan en los tests).
@@ -218,6 +223,8 @@ class Agente:
 
     def _worker_base(self, parar: threading.Event) -> None:
         self.base.iniciar(parar)
+        if self.base.lista.is_set():
+            self.sync.recuperar_pendientes()
         parar.wait()
 
     def _worker_workflow(self, parar: threading.Event) -> None:
@@ -229,6 +236,19 @@ class Agente:
         self._workflow_reinicio.clear()
         cliente_vision = (
             ClienteVision(self.config.nvidia_vision_url) if self.config.nvidia_vision_url else None
+        )
+        cliente_gemini = (
+            ClienteGemini(self.config.google_api_key, timeout_s=self.config.gemini_timeout_s)
+            if self.config.google_api_key
+            else None
+        )
+        router = RouterModelos(
+            self.config,
+            enlace_ok=lambda: self.estado.enlace_ok,
+            cliente_gemini=cliente_gemini,
+            cliente_vision_alt=cliente_vision,
+            registro=self.decisiones,
+            sincronizacion=self.sync,
         )
         try:
             with grafo_con_postgres(
@@ -242,6 +262,8 @@ class Agente:
                 buscar_orden_abierta=self.base.orden_abierta_igual,
                 registrar_estado_orden=self.base.registrar_estado_orden,
                 obtener_historial_ordenes=self.api.historial_ordenes,
+                router=router,
+                registro_decisiones=self.decisiones,
             ) as grafo:
                 with self._workflow_lock:
                     self._workflow = grafo
@@ -273,6 +295,8 @@ class Agente:
         finally:
             if cliente_vision is not None:
                 cliente_vision.close()
+            if cliente_gemini is not None:
+                cliente_gemini.close()
 
     def _worker_reloj(self, parar: threading.Event) -> None:
         while not parar.is_set():

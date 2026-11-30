@@ -136,11 +136,13 @@ class RespaldoLLM:
         max_tokens: int = 1500,
         registro=None,
         chat=None,
+        registro_decisiones=None,
     ):
         self.url, self.modelo, self.timeout_s = url, modelo, timeout_s
         self._presupuesto = Presupuesto(max_pasos=4, max_tokens=max_tokens, timeout_s=timeout_s)
         self._registro = registro
         self._chat = chat  # inyectable en los tests
+        self._decisiones = registro_decisiones
 
     # -- modelo ------------------------------------------------------------------------------------------
 
@@ -162,7 +164,9 @@ class RespaldoLLM:
         esquema = esquema_para(cat) if cat is not None else ParteLLM
         return llm.with_structured_output(esquema, method="json_schema")
 
-    def _invocar(self, mensajes: list, nota_id: str, cat: Catalogo | None = None) -> ParteLLM | None:
+    def _invocar(
+        self, mensajes: list, nota_id: str, cat: Catalogo | None = None, tarea: str = "extraccion"
+    ) -> ParteLLM | None:
         """Una llamada con presupuesto (pasos, tokens, tiempo). Cualquier falla devuelve None: el camino
         determinista sigue."""
         sesion = SesionNota(nota_id, "llm", self._presupuesto, self._registro)
@@ -172,7 +176,17 @@ class RespaldoLLM:
             log.warning("respaldo LLM no disponible para %s: %s", nota_id, e)
             sesion.cerrar()
             return None
-        sesion.cerrar()
+        consumo = sesion.cerrar()
+        if self._decisiones is not None:
+            self._decisiones.registrar(
+                nota_id,
+                tarea,
+                "local_modelo",
+                self.modelo,
+                tokens_in=consumo.tokens_in,
+                tokens_out=consumo.tokens_out,
+                ms=consumo.ms,
+            )
         if isinstance(salida, dict):
             salida = ParteLLM.model_validate(salida)
         elif not isinstance(salida, ParteLLM):  # el esquema restringido al catálogo -> ParteLLM de FilaParte
@@ -184,7 +198,10 @@ class RespaldoLLM:
     def extraer(self, texto: str, cat: Catalogo, nota_id: str = "?") -> Resultado | None:
         """Filas de un texto (o de un tramo) que el parser no interpretó."""
         salida = self._invocar(
-            [("system", prompt_sistema(cat)), ("human", f"Nota: {texto}\nFilas:")], nota_id, cat
+            [("system", prompt_sistema(cat)), ("human", f"Nota: {texto}\nFilas:")],
+            nota_id,
+            cat,
+            tarea="extraccion",
         )
         if salida is None:
             return None
@@ -207,6 +224,7 @@ class RespaldoLLM:
             ],
             nota_id,
             cat,
+            tarea="respuesta",
         )
         if salida is None:
             return None

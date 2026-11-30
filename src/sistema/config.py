@@ -45,10 +45,15 @@ class Config:
     journal_dir: str = "/var/lib/sistema/journal"
     fotos_dir: str = "/var/lib/sistema/fotos"  # volumen: las fotos se descargan acá, con su sha256
     nvidia_vision_url: str = ""
+    google_api_key: str = ""
+    gemini_modelo_analisis: str = "gemini-3.5-flash-lite"
+    gemini_modelo_escalamiento: str = "gemini-3.5-flash"
+    gemini_modelo_vision: str = "gemini-3.5-flash-lite"
+    gemini_timeout_s: float = 20.0
 
     # Enlace: se sondea con un CONNECT a través del proxy. Caído = el proxy corta sin responder.
     enlace_proxy: str = "enlace:3128"
-    enlace_destino: str = "integrate.api.nvidia.com:443"
+    enlace_destino: str = "generativelanguage.googleapis.com:443"
 
     # Latido (F2): cada 30 s, en un hilo propio. Si los servicios no están listos, el primero sale igual
     # pasados `latido_arranque_max_s` (el corrector espera 180 s).
@@ -100,6 +105,13 @@ class Config:
             journal_dir=e.get("JOURNAL_DIR", d.journal_dir),
             fotos_dir=e.get("FOTOS_DIR", d.fotos_dir),
             nvidia_vision_url=e.get("NVIDIA_VISION_URL", d.nvidia_vision_url).strip(),
+            google_api_key=(e.get("GOOGLE_API_KEY") or e.get("GEMINI_API_KEY") or d.google_api_key).strip(),
+            gemini_modelo_analisis=e.get("GEMINI_MODELO_ANALISIS", d.gemini_modelo_analisis).strip(),
+            gemini_modelo_escalamiento=e.get(
+                "GEMINI_MODELO_ESCALAMIENTO", d.gemini_modelo_escalamiento
+            ).strip(),
+            gemini_modelo_vision=e.get("GEMINI_MODELO_VISION", d.gemini_modelo_vision).strip(),
+            gemini_timeout_s=float(e.get("GEMINI_TIMEOUT_S", d.gemini_timeout_s)),
             enlace_proxy=e.get("ENLACE_PROXY", d.enlace_proxy),
             enlace_destino=e.get("ENLACE_DESTINO", d.enlace_destino),
             latido_s=float(e.get("LATIDO_S", d.latido_s)),
