@@ -131,3 +131,104 @@ def test_una_nota_insegura_procesada_sin_enlace_tambien_queda_pendiente():
     estado.enlace_ok = False
     sync.registrar("NOTA-S1")
     assert estado.pendientes == 1
+
+
+class _BaseSyncFalsa:
+    def __init__(self):
+        self.lista = __import__("threading").Event()
+        self.lista.set()
+        self.filas: list[dict] = []
+        self._seq = 0
+
+    def encolar_sincronizacion(self, clave: str, tipo: str, payload: dict | None = None) -> bool:
+        if any(f["clave"] == clave for f in self.filas):
+            return False
+        self._seq += 1
+        self.filas.append(
+            {
+                "id": self._seq,
+                "clave": clave,
+                "tipo": tipo,
+                "payload": payload or {},
+                "estado": "pendiente",
+                "intentos": 0,
+                "error": None,
+            }
+        )
+        return True
+
+    def pendientes_sincronizacion(self, limite: int = 100) -> list[dict]:
+        return [dict(f) for f in self.filas if f["estado"] == "pendiente"][:limite]
+
+    def contar_pendientes_sincronizacion(self) -> int:
+        return sum(1 for f in self.filas if f["estado"] == "pendiente")
+
+    def marcar_sincronizada(self, item_id: int) -> None:
+        for f in self.filas:
+            if f["id"] == item_id:
+                f["estado"] = "sincronizada"
+
+    def registrar_error_sincronizacion(self, item_id: int, error: str) -> None:
+        for f in self.filas:
+            if f["id"] == item_id:
+                f["intentos"] += 1
+                f["error"] = error
+
+
+def test_cola_fifo_persistida_sobrevive_reinicio_y_drena_en_orden():
+    base = _BaseSyncFalsa()
+    procesados: list[str] = []
+
+    estado1 = EstadoCompartido()
+    estado1.enlace_ok = False
+    sync1 = Sincronizacion(estado1, base=base)
+    sync1.registrar("NOTA-1", tipo="nota", payload={"orden": 1})
+    sync1.registrar("NOTA-2", tipo="parte", payload={"orden": 2})
+    sync1.registrar("NOTA-2", tipo="parte", payload={"orden": 2})  # idempotente
+    sync1.registrar("AN-3", tipo="analisis_nube", payload={"orden": 3})
+    assert estado1.pendientes == 3
+
+    # Simula corte de luz / reinicio: nueva instancia de EstadoCompartido y Sincronizacion sobre la misma DB
+    estado2 = EstadoCompartido()
+    estado2.enlace_ok = False
+    sync2 = Sincronizacion(
+        estado2, base=base, procesador=lambda item: procesados.append(item["clave"]) or True
+    )
+    assert sync2.recuperar_pendientes() == 3
+    assert estado2.pendientes == 3
+    assert sync2.sincronizar() == 0
+
+    estado2.enlace_ok = True
+    assert sync2.sincronizar() == 3
+    assert procesados == ["NOTA-1", "NOTA-2", "AN-3"]  # orden FIFO estricto
+    assert estado2.pendientes == 0
+
+
+def test_cola_fifo_detiene_drenado_si_procesador_falla_sin_perder_orden():
+    base = _BaseSyncFalsa()
+    estado = EstadoCompartido()
+    estado.enlace_ok = False
+    procesados: list[str] = []
+
+    def procesador(item: dict) -> bool:
+        if item["clave"] == "ITEM-2" and not procesador.permitir_2:  # type: ignore[attr-defined]
+            return False
+        procesados.append(item["clave"])
+        return True
+
+    procesador.permitir_2 = False  # type: ignore[attr-defined]
+    sync = Sincronizacion(estado, base=base, procesador=procesador)
+    sync.registrar("ITEM-1", tipo="analisis_nube")
+    sync.registrar("ITEM-2", tipo="analisis_nube")
+    sync.registrar("ITEM-3", tipo="vision_nube")
+    assert estado.pendientes == 3
+
+    estado.enlace_ok = True
+    assert sync.sincronizar() == 1
+    assert procesados == ["ITEM-1"]
+    assert estado.pendientes == 2  # ITEM-2 e ITEM-3 esperan sin adelantarse
+
+    procesador.permitir_2 = True  # type: ignore[attr-defined]
+    assert sync.sincronizar() == 2
+    assert procesados == ["ITEM-1", "ITEM-2", "ITEM-3"]
+    assert estado.pendientes == 0

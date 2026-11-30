@@ -113,6 +113,78 @@ def test_tablas_requeridas_incluye_orden_workflow():
     from sistema.persistencia.base import TABLAS_REQUERIDAS
 
     assert "orden_workflow" in TABLAS_REQUERIDAS
+    assert "cola_sincronizacion" in TABLAS_REQUERIDAS
+    assert "registro_decision" in TABLAS_REQUERIDAS
+
+
+def test_cola_sincronizacion_y_registro_decision_en_base(monkeypatch):
+    base = Base("postgresql://test")
+    consultas: list[tuple[str, tuple]] = []
+
+    def fake_ejecutar(sql: str, params: tuple = ()):
+        consultas.append((sql, params))
+        if sql.startswith("INSERT INTO cola_sincronizacion"):
+            return [(1,)]
+        if sql.startswith("SELECT id, clave_idempotencia"):
+            return [(1, "NOTA-1", "nota", {"id": "NOTA-1"}, 0)]
+        if sql.startswith("SELECT COUNT(*) FROM cola_sincronizacion"):
+            return [(1,)]
+        if sql.startswith("INSERT INTO registro_decision"):
+            return []
+        if sql.startswith("SELECT id, ts, correlation_id"):
+            return [
+                (
+                    10,
+                    "2026-11-30T12:00:00+00:00",
+                    "OT-EV-1",
+                    "analisis",
+                    "nube",
+                    "gemini-3.5-flash-lite",
+                    [{"name": "rag_buscar", "args": {"equipo": "B-101"}}],
+                    500,
+                    120,
+                    100,
+                    0.00042,
+                    820,
+                    False,
+                    {"tareas": ["T-B-VAL"]},
+                )
+            ]
+        if sql.startswith("SELECT tarea, modelo, COUNT(*)"):
+            return [("analisis", "gemini-3.5-flash-lite", 1, 500, 120, 100, 0.00042, 0)]
+        return []
+
+    monkeypatch.setattr(base, "ejecutar", fake_ejecutar)
+
+    assert base.encolar_sincronizacion("NOTA-1", "nota", {"id": "NOTA-1"}) is True
+    assert base.contar_pendientes_sincronizacion() == 1
+    pendientes = base.pendientes_sincronizacion()
+    assert pendientes[0]["clave"] == "NOTA-1"
+    base.marcar_sincronizada(1)
+    base.registrar_error_sincronizacion(1, "timeout")
+
+    base.registrar_decision(
+        {
+            "correlation_id": "OT-EV-1",
+            "tarea": "analisis",
+            "destino": "nube",
+            "modelo": "gemini-3.5-flash-lite",
+            "tools": [{"name": "rag_buscar", "args": {"equipo": "B-101"}}],
+            "tokens_in": 500,
+            "tokens_out": 120,
+            "tokens_cached": 100,
+            "costo_usd": 0.00042,
+            "ms": 820,
+            "cache_hit": False,
+            "resultado": {"tareas": ["T-B-VAL"]},
+        }
+    )
+    decisiones = base.consultar_decisiones(correlation_id="OT-EV-1", tarea="analisis")
+    assert len(decisiones) == 1
+    assert decisiones[0]["modelo"] == "gemini-3.5-flash-lite"
+    resumen = base.resumen_costos_decisiones()
+    assert resumen["llamadas"] == 1
+    assert resumen["costo_usd"] == pytest.approx(0.00042)
 
 
 def test_orden_abierta_igual_y_registrar_estado_orden(monkeypatch):
