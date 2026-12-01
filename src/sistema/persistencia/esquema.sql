@@ -97,3 +97,39 @@ CREATE TABLE IF NOT EXISTS orden_workflow (
 CREATE INDEX IF NOT EXISTS orden_workflow_abiertas
     ON orden_workflow (equipo)
     WHERE estado NOT IN ('Rechazada', 'Cerrada', 'Certificada');
+
+-- Cola de sincronización FIFO persistida para operación sin enlace (Entrega 3).
+CREATE TABLE IF NOT EXISTS cola_sincronizacion (
+    id                 bigserial PRIMARY KEY,
+    clave_idempotencia text NOT NULL UNIQUE,
+    tipo               text NOT NULL,
+    payload            jsonb NOT NULL DEFAULT '{}'::jsonb,
+    estado             text NOT NULL DEFAULT 'pendiente',
+    intentos           integer NOT NULL DEFAULT 0,
+    ultimo_error       text,
+    creado             timestamptz NOT NULL DEFAULT now(),
+    sincronizado       timestamptz
+);
+CREATE INDEX IF NOT EXISTS cola_sincronizacion_pendientes
+    ON cola_sincronizacion (id)
+    WHERE estado = 'pendiente';
+
+-- Registro persistido y consultable de cada decisión de modelos y reglas (Entrega 3).
+CREATE TABLE IF NOT EXISTS registro_decision (
+    id             bigserial PRIMARY KEY,
+    ts             timestamptz NOT NULL DEFAULT now(),
+    correlation_id text NOT NULL,
+    tarea          text NOT NULL,
+    destino        text NOT NULL,
+    modelo         text NOT NULL,
+    tools          jsonb NOT NULL DEFAULT '[]'::jsonb,
+    tokens_in      integer NOT NULL DEFAULT 0,
+    tokens_out     integer NOT NULL DEFAULT 0,
+    tokens_cached  integer NOT NULL DEFAULT 0,
+    costo_usd      numeric(12, 8) NOT NULL DEFAULT 0,
+    ms             integer NOT NULL DEFAULT 0,
+    cache_hit      boolean NOT NULL DEFAULT false,
+    resultado      jsonb NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE INDEX IF NOT EXISTS registro_decision_corr
+    ON registro_decision (correlation_id, ts);

@@ -121,9 +121,11 @@ class Pipeline:
         max_intentos: int = 6,
         presupuesto: Presupuesto | None = None,
         registro=None,
+        registro_decisiones=None,
     ):
         self._presupuesto = presupuesto or Presupuesto()
         self._registro = registro
+        self._decisiones = registro_decisiones
         self._api = api
         self._asr = asr
         self._guardar = guardar_transcripcion
@@ -255,6 +257,15 @@ class Pipeline:
             audio = self._api.descargar(nota.audio_url)
         t_descarga = time.monotonic() - t
         r = self._asr.transcribir(audio, carril)
+        if self._decisiones is not None and carril == "completa":
+            self._decisiones.registrar(
+                nota.id,
+                "transcripcion",
+                "local_modelo",
+                "faster-whisper-small",
+                ms=int(r.tiempo_s * 1000),
+                resultado={"duracion_audio_s": r.duracion_s},
+            )
         log.info(
             "%s [%s]: descarga %.2f s · audio %.1f s · asr %.2f s · texto: %s",
             nota.id,
@@ -272,6 +283,16 @@ class Pipeline:
                 return
             self._alertadas.add(nota.id)
         ok = alertas.emitir(self._salida, nota, d)
+        if self._decisiones is not None:
+            lat_ms = int((time.monotonic() - t_recibida) * 1000) if t_recibida is not None else 0
+            self._decisiones.registrar(
+                nota.id,
+                "alerta",
+                "local_codigo",
+                "determinista",
+                ms=lat_ms,
+                resultado={"codigo": d.codigo, "equipo": d.equipo, "publicada": ok},
+            )
         if not ok:  # que el otro carril lo vuelva a intentar
             with self._lock:
                 self._alertadas.discard(nota.id)

@@ -29,6 +29,8 @@ TABLAS_REQUERIDAS = frozenset(
         "habilita_secuencia",
         "habilita_orden",
         "orden_workflow",
+        "cola_sincronizacion",
+        "registro_decision",
     }
 )
 
@@ -260,6 +262,157 @@ class Base:
             (c["nota_id"], c["carril"], c["pasos"], c["tokens_in"], c["tokens_out"], c["ms"], c["corte"]),
         )
 
+    # -- cola de sincronización FIFO (Entrega 3) ----------------------------------------------------
+
+    def encolar_sincronizacion(self, clave: str, tipo: str, payload: dict | None = None) -> bool:
+        """Agrega un elemento a la cola FIFO si la clave de idempotencia no existe."""
+        filas = self.ejecutar(
+            "INSERT INTO cola_sincronizacion (clave_idempotencia, tipo, payload) "
+            "VALUES (%s, %s, %s::jsonb) "
+            "ON CONFLICT (clave_idempotencia) DO NOTHING RETURNING id",
+            (clave, tipo, json.dumps(payload or {}, ensure_ascii=False, default=str)),
+        )
+        return bool(filas)
+
+    def pendientes_sincronizacion(self, limite: int = 100) -> list[dict]:
+        """Devuelve los elementos pendientes en estricto orden FIFO."""
+        filas = self.ejecutar(
+            "SELECT id, clave_idempotencia, tipo, payload, intentos "
+            "FROM cola_sincronizacion WHERE estado = 'pendiente' "
+            "ORDER BY id ASC LIMIT %s",
+            (limite,),
+        )
+        salida: list[dict] = []
+        for item_id, clave, tipo, payload, intentos in filas:
+            datos = json.loads(payload) if isinstance(payload, str) else (payload or {})
+            salida.append(
+                {
+                    "id": int(item_id),
+                    "clave": str(clave),
+                    "tipo": str(tipo),
+                    "payload": datos,
+                    "intentos": int(intentos),
+                }
+            )
+        return salida
+
+    def contar_pendientes_sincronizacion(self) -> int:
+        filas = self.ejecutar("SELECT COUNT(*) FROM cola_sincronizacion WHERE estado = 'pendiente'")
+        return int(filas[0][0]) if filas else 0
+
+    def marcar_sincronizada(self, item_id: int) -> None:
+        self.ejecutar(
+            "UPDATE cola_sincronizacion SET estado = 'sincronizada', sincronizado = now() WHERE id = %s",
+            (item_id,),
+        )
+
+    def registrar_error_sincronizacion(self, item_id: int, error: str) -> None:
+        self.ejecutar(
+            "UPDATE cola_sincronizacion SET intentos = intentos + 1, ultimo_error = %s WHERE id = %s",
+            (error[:500], item_id),
+        )
+
+    # -- registro de decisiones (Entrega 3) ---------------------------------------------------------
+
+    def registrar_decision(self, d: dict) -> None:
+        self.ejecutar(
+            "INSERT INTO registro_decision "
+            "(correlation_id, tarea, destino, modelo, tools, tokens_in, tokens_out, "
+            "tokens_cached, costo_usd, ms, cache_hit, resultado) "
+            "VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s::jsonb)",
+            (
+                str(d["correlation_id"]),
+                str(d["tarea"]),
+                str(d["destino"]),
+                str(d["modelo"]),
+                json.dumps(d.get("tools", []), ensure_ascii=False, default=str),
+                int(d.get("tokens_in", 0)),
+                int(d.get("tokens_out", 0)),
+                int(d.get("tokens_cached", 0)),
+                float(d.get("costo_usd", 0.0)),
+                int(d.get("ms", 0)),
+                bool(d.get("cache_hit", False)),
+                json.dumps(d.get("resultado", {}), ensure_ascii=False, default=str),
+            ),
+        )
+
+    def consultar_decisiones(
+        self,
+        correlation_id: str | None = None,
+        tarea: str | None = None,
+        limite: int = 100,
+    ) -> list[dict]:
+        filtros: list[str] = []
+        params: list[object] = []
+        if correlation_id is not None:
+            filtros.append("correlation_id = %s")
+            params.append(correlation_id)
+        if tarea is not None:
+            filtros.append("tarea = %s")
+            params.append(tarea)
+        where = f"WHERE {' AND '.join(filtros)} " if filtros else ""
+        params.append(limite)
+        filas = self.ejecutar(
+            "SELECT id, ts, correlation_id, tarea, destino, modelo, tools, "
+            "tokens_in, tokens_out, tokens_cached, costo_usd, ms, cache_hit, resultado "
+            f"FROM registro_decision {where}ORDER BY id DESC LIMIT %s",
+            tuple(params),
+        )
+        salida: list[dict] = []
+        for fila in filas:
+            tools = json.loads(fila[6]) if isinstance(fila[6], str) else (fila[6] or [])
+            resultado = json.loads(fila[13]) if isinstance(fila[13], str) else (fila[13] or {})
+            salida.append(
+                {
+                    "id": int(fila[0]),
+                    "ts": fila[1].isoformat() if hasattr(fila[1], "isoformat") else str(fila[1]),
+                    "correlation_id": str(fila[2]),
+                    "tarea": str(fila[3]),
+                    "destino": str(fila[4]),
+                    "modelo": str(fila[5]),
+                    "tools": tools,
+                    "tokens_in": int(fila[7]),
+                    "tokens_out": int(fila[8]),
+                    "tokens_cached": int(fila[9]),
+                    "costo_usd": float(fila[10]),
+                    "ms": int(fila[11]),
+                    "cache_hit": bool(fila[12]),
+                    "resultado": resultado,
+                }
+            )
+        return salida
+
+    def resumen_costos_decisiones(self) -> dict:
+        filas = self.ejecutar(
+            "SELECT tarea, modelo, COUNT(*), COALESCE(SUM(tokens_in), 0), "
+            "COALESCE(SUM(tokens_out), 0), COALESCE(SUM(tokens_cached), 0), "
+            "COALESCE(SUM(costo_usd), 0), "
+            "SUM(CASE WHEN cache_hit THEN 1 ELSE 0 END) "
+            "FROM registro_decision GROUP BY tarea, modelo ORDER BY tarea, modelo"
+        )
+        grupos = [
+            {
+                "tarea": str(t),
+                "modelo": str(m),
+                "llamadas": int(n),
+                "tokens_in": int(tin),
+                "tokens_out": int(tout),
+                "tokens_cached": int(tcached),
+                "costo_usd": float(costo),
+                "cache_hits": int(hits),
+            }
+            for t, m, n, tin, tout, tcached, costo, hits in filas
+        ]
+        return {
+            "llamadas": sum(g["llamadas"] for g in grupos),
+            "tokens_in": sum(g["tokens_in"] for g in grupos),
+            "tokens_out": sum(g["tokens_out"] for g in grupos),
+            "tokens_cached": sum(g["tokens_cached"] for g in grupos),
+            "costo_usd": round(sum(g["costo_usd"] for g in grupos), 8),
+            "cache_hits": sum(g["cache_hits"] for g in grupos),
+            "por_tarea_modelo": grupos,
+        }
+
     def purgar(
         self,
         horas_dialogo_cerrado: int = 24,
@@ -272,8 +425,8 @@ class Base:
         - dialogo: un parte cerrado (confirmado, pendiente de validación, sin filas) se olvida a las 24 h;
           uno que nunca se cerró (borrador o pregunta sin respuesta), a las 72 h.
         - nota, mensaje_nota y respuesta: 7 días, que cubre las reentregas del broker (deduplicación).
-        - salida: lo publicado, 7 días; lo pendiente de publicar NO se borra nunca.
-        - consumo: 30 días.
+        - salida y cola_sincronizacion: lo ya publicado/sincronizado, 7 días; lo pendiente NO se borra nunca.
+        - consumo y registro_decision: 30 días.
         """
 
         def borrar(sql: str, params: tuple = ()) -> int:
@@ -309,7 +462,16 @@ class Base:
                 "OR (estado = 'invalida' AND creado < now() - make_interval(days => %s))",
                 (dias_dedup, dias_dedup),
             ),
+            "cola_sincronizacion": borrar(
+                "DELETE FROM cola_sincronizacion WHERE estado = 'sincronizada' "
+                "AND sincronizado < now() - make_interval(days => %s)",
+                (dias_dedup,),
+            ),
             "consumo": borrar(
                 "DELETE FROM consumo WHERE ts < now() - make_interval(days => %s)", (dias_consumo,)
+            ),
+            "registro_decision": borrar(
+                "DELETE FROM registro_decision WHERE ts < now() - make_interval(days => %s)",
+                (dias_consumo,),
             ),
         }

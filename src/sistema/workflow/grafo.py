@@ -32,6 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..conocimiento.corpus import cargar as cargar_corpus
 from ..conocimiento.recuperador import Recuperador
+from ..control.auditoria import RegistroDecisiones
 from ..herramientas.catalogo import (
     CatalogoTareas,
     EntradaCatalogoTareas,
@@ -41,6 +42,7 @@ from ..herramientas.catalogo import (
 )
 from ..integraciones.asr import ClienteAsr
 from ..integraciones.vision import ClienteVision, HallazgoVisual
+from ..router import RouterModelos
 from ..voz.numeros import numero_antes_de
 from .reglas import EvaluacionAprobacion, OrdenBorrador, RepuestoOrden, evaluar_aprobacion
 
@@ -529,10 +531,22 @@ def _analisis_basico(
     )
 
 
+def _codigos_validos_equipo(materiales: dict, equipo: str) -> set[str]:
+    estandar = {
+        str(t["codigo"])
+        for t in materiales.get("tareas_estandar", [])
+        if isinstance(t, dict) and equipo in t.get("equipos", [])
+    }
+    no_estandar = {str(t["codigo"]) for t in materiales.get("tareas_no_estandar", []) if isinstance(t, dict)}
+    return estandar | no_estandar | {TAREA_NO_ESTANDAR}
+
+
 def _nodo_analizar_escalado(
     recuperador: Recuperador,
     analizador: AnalizadorEscalado | None,
     obtener_historial_ordenes: ObtenerHistorialOrdenes | None = None,
+    router: RouterModelos | None = None,
+    materiales: dict | None = None,
 ) -> Callable[[WorkflowState], dict[str, object]]:
     def analizar(state: WorkflowState) -> dict[str, object]:
         evento = _evento_dict(state.get("evento"))
@@ -563,16 +577,41 @@ def _nodo_analizar_escalado(
             for resultado in resultados
         ]
         historial = _obtener_historial_seguro(obtener_historial_ordenes, equipo)
-        propuesta = (
-            analizador(evento, evidencia)
-            if analizador is not None
-            else _analisis_basico(evidencia, texto_contexto, equipo)
-        )
-        analisis = AnalisisEscalado.model_validate(propuesta)
-        if analizador is None and historial:
-            analisis, evidencia = _enriquecer_con_historial(
-                analisis, evidencia, texto_contexto, equipo, historial
+        if analizador is None and router is not None:
+            codigos_validos = _codigos_validos_equipo(materiales, equipo) if materiales is not None else None
+            correlation_id = str(state.get("correlation_id") or f"OT-{evento.get('id', '?')}")
+
+            def _fallback_local() -> tuple[dict[str, object], list[dict[str, object]]]:
+                base = _analisis_basico(evidencia, texto_contexto, equipo)
+                ev_local = evidencia
+                if historial:
+                    base, ev_local = _enriquecer_con_historial(
+                        base, evidencia, texto_contexto, equipo, historial
+                    )
+                return base.model_dump(mode="python"), ev_local
+
+            propuesta, evidencia = router.analizar_escalado(
+                evento,
+                evidencia,
+                texto_contexto=texto_contexto,
+                equipo=equipo,
+                historial=historial,
+                fallback_fn=_fallback_local,
+                codigos_validos=codigos_validos,
+                correlation_id=correlation_id,
             )
+            analisis = AnalisisEscalado.model_validate(propuesta)
+        else:
+            propuesta = (
+                analizador(evento, evidencia)
+                if analizador is not None
+                else _analisis_basico(evidencia, texto_contexto, equipo)
+            )
+            analisis = AnalisisEscalado.model_validate(propuesta)
+            if analizador is None and historial:
+                analisis, evidencia = _enriquecer_con_historial(
+                    analisis, evidencia, texto_contexto, equipo, historial
+                )
         return {
             "analisis": analisis.model_dump(mode="python"),
             "evidencia_rag": evidencia,
@@ -585,18 +624,31 @@ def _nodo_analizar_escalado(
 def _nodo_analizar_fotos(
     cliente_vision: ClienteVision | None,
     descargar_imagen: DescargarImagen | None,
+    router: RouterModelos | None = None,
 ) -> Callable[[WorkflowState], dict[str, object]]:
     def analizar(state: WorkflowState) -> dict[str, object]:
         fotos = state.get("fotos", [])
         if not isinstance(fotos, list) or any(not isinstance(foto, dict) for foto in fotos):
             raise ValueError("fotos debe ser una lista de objetos con URL")
 
+        correlation_id = str(state.get("correlation_id") or "?")
         hallazgos: list[dict[str, object]] = []
         for foto in fotos:
             url = foto.get("url")
             if not isinstance(url, str) or not url:
                 raise ValueError("Cada foto del evento requiere una URL")
-            if cliente_vision is None or descargar_imagen is None:
+            if router is not None and descargar_imagen is not None:
+                try:
+                    imagen = descargar_imagen(url)
+                    hallazgo = router.analizar_imagen(imagen, url=url, correlation_id=correlation_id)
+                except Exception as exc:
+                    log.exception("falló el análisis visual de %s", url)
+                    hallazgo = HallazgoVisual(
+                        estado="pendiente",
+                        severidad="desconocida",
+                        error=type(exc).__name__,
+                    )
+            elif cliente_vision is None or descargar_imagen is None:
                 error = (
                     "cliente_vision_no_configurado"
                     if cliente_vision is None
@@ -786,6 +838,7 @@ def _hay_dano_estructural_grave(state: WorkflowState) -> bool:
 
 def _nodo_evaluar_aprobacion(
     buscar_orden_abierta: BuscarOrdenAbierta | None = None,
+    registro_decisiones: RegistroDecisiones | None = None,
 ) -> Callable[[WorkflowState], dict[str, object]]:
     def evaluar(state: WorkflowState) -> dict[str, object]:
         orden = OrdenBorrador.model_validate(state.get("orden"))
@@ -830,6 +883,22 @@ def _nodo_evaluar_aprobacion(
                     orden.tareas,
                 )
                 salida_estado["orden_duplicada_de"] = existente
+        if registro_decisiones is not None:
+            registro_decisiones.registrar(
+                orden.orden_id,
+                "aprobacion",
+                "local_codigo",
+                "determinista",
+                tools=[
+                    {"name": "catalogo_tareas", "args": {"tareas": orden.tareas}},
+                    {"name": "inventario", "args": {"equipo": equipo}},
+                ],
+                resultado={
+                    "aprobada": evaluacion.aprobada,
+                    "motivos": evaluacion.motivos,
+                    "duplicada_de": salida_estado.get("orden_duplicada_de"),
+                },
+            )
         return salida_estado
 
     return evaluar
@@ -1075,6 +1144,26 @@ def _nodo_comparar_cierre(state: WorkflowState) -> dict[str, object]:
         raise ValueError("El cierre no corresponde a la OrdenSistema aprobada")
     diferencias = _diferencias_cierre(orden, cierre)
     return {"diferencias_cierre": [diferencia.model_dump(mode="python") for diferencia in diferencias]}
+
+
+def _crear_nodo_comparar_cierre(
+    registro_decisiones: RegistroDecisiones | None = None,
+) -> Callable[[WorkflowState], dict[str, object]]:
+    def comparar(state: WorkflowState) -> dict[str, object]:
+        salida = _nodo_comparar_cierre(state)
+        if registro_decisiones is not None:
+            orden = OrdenSistema.model_validate(state.get("orden_sistema"))
+            diferencias = salida.get("diferencias_cierre", [])
+            registro_decisiones.registrar(
+                orden.id,
+                "cierre",
+                "local_codigo",
+                "determinista",
+                resultado={"diferencias": len(diferencias)},
+            )
+        return salida
+
+    return comparar
 
 
 def _orden_sistema_desde_borrador(
@@ -1366,6 +1455,8 @@ def construir_grafo(
     recuperador: Recuperador | None = None,
     analizador: AnalizadorEscalado | None = None,
     obtener_historial_ordenes: ObtenerHistorialOrdenes | None = None,
+    router: RouterModelos | None = None,
+    registro_decisiones: RegistroDecisiones | None = None,
 ) -> CompiledStateGraph[WorkflowState, None, WorkflowState, WorkflowState]:
     materiales = cargar_materiales() if materiales is None else materiales
     precios_contrato = cargar_precios_contrato() if precios_contrato is None else precios_contrato
@@ -1374,20 +1465,22 @@ def construir_grafo(
         recuperador = Recuperador(cargar_corpus(directorio_corpus))
 
     builder = StateGraph(WorkflowState)
-    builder.add_node("analizar_fotos", _nodo_analizar_fotos(cliente_vision, descargar_imagen))
+    builder.add_node("analizar_fotos", _nodo_analizar_fotos(cliente_vision, descargar_imagen, router))
     builder.add_node(
         "analizar_escalado",
-        _nodo_analizar_escalado(recuperador, analizador, obtener_historial_ordenes),
+        _nodo_analizar_escalado(recuperador, analizador, obtener_historial_ordenes, router, materiales),
     )
     builder.add_node("redactar_orden", _nodo_redactar_orden(materiales))
     builder.add_node("revisar_orden", _nodo_revisar_orden(materiales))
-    builder.add_node("evaluar_aprobacion", _nodo_evaluar_aprobacion(buscar_orden_abierta))
+    builder.add_node(
+        "evaluar_aprobacion", _nodo_evaluar_aprobacion(buscar_orden_abierta, registro_decisiones)
+    )
     builder.add_node("guardar_pendiente", _nodo_guardar_pendiente(salida, registrar_estado_orden))
     builder.add_node("rechazar_orden", _nodo_rechazar_orden(salida, registrar_estado_orden))
     builder.add_node("guardar_aprobada", _nodo_guardar_aprobada(salida, registrar_estado_orden))
     builder.add_node("marcar_ejecutada", _nodo_marcar_ejecutada(salida, registrar_estado_orden))
     builder.add_node("interpretar_cierre", _nodo_interpretar_cierre(cliente_asr, descargar_audio))
-    builder.add_node("comparar_cierre", _nodo_comparar_cierre)
+    builder.add_node("comparar_cierre", _crear_nodo_comparar_cierre(registro_decisiones))
     builder.add_node("calcular_habilita", _nodo_calcular_habilita(precios_contrato))
     builder.add_node(
         "emitir_habilita",
@@ -1480,6 +1573,8 @@ def grafo_con_postgres(
     registrar_estado_orden: RegistrarEstadoOrden | None = None,
     precios_contrato: Mapping[str, Decimal] | None = None,
     obtener_historial_ordenes: ObtenerHistorialOrdenes | None = None,
+    router: RouterModelos | None = None,
+    registro_decisiones: RegistroDecisiones | None = None,
 ) -> Generator[CompiledStateGraph[WorkflowState, None, WorkflowState, WorkflowState], None, None]:
     """Abre el saver, prepara sus tablas y mantiene vivo el grafo compilado."""
     with PostgresSaver.from_conn_string(database_url) as checkpointer:
@@ -1496,4 +1591,6 @@ def grafo_con_postgres(
             registrar_estado_orden=registrar_estado_orden,
             precios_contrato=precios_contrato,
             obtener_historial_ordenes=obtener_historial_ordenes,
+            router=router,
+            registro_decisiones=registro_decisiones,
         )

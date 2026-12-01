@@ -1,4 +1,4 @@
-# INFORME · Entregas 1 y 2 · Rolando Flores
+# INFORME · Entregas 1, 2 y 3 · Rolando Flores
 
 Sistema conectado a la planta simulada de Novit: parte por voz, detección de condiciones inseguras, eventos, tools y
 MCP, RAG medido. Todo lo de esta página está medido o verificable en el repo; lo que no está hecho figura en
@@ -261,3 +261,27 @@ Se eligió **lo más chico que cumple, todo local**, por tres razones que vienen
 3. **Lo que no se pudo medir bien quedó dicho:** el LLM acierta ~53 % del valor exacto sobre notas deformadas (por eso es solo
    respaldo), el ASR depende de audios que cambian entre corridas, y dos puertas internas (latencia p99 y p95 del LLM) no se
    cumplen con holgura.
+
+---
+
+## Entrega 3 · Modelos, planta o nube, sin enlace y costos
+
+### Arquitectura híbrida y router con escalamiento
+
+- **Cliente nube (`src/sistema/integraciones/gemini.py`):** conecta por `HTTPS_PROXY=http://enlace:3128` contra Google Gemini `v1/interactions` con salida JSON estructurada validada por esquema, sin almacenar la clave en el repositorio (`GOOGLE_API_KEY` solo por entorno).
+- **Router (`src/sistema/router.py`):**
+  - **En planta (siempre local):** transcripción (`faster-whisper-small`), detección S1–S4 (léxico determinista), extracción e interpretación de respuestas (parser determinista + respaldo `qwen3.5:2b-q4_K_M`), RAG local (`multilingual-e5-small` + pgvector) y validación contractual de cierres.
+  - **En nube con escalamiento:** análisis de escalados y visión de fotos en `gemini-3.5-flash-lite`, escalando a `gemini-3.5-flash` cuando el modelo primario reporta confianza `baja`.
+  - **Guardrail y fallback local automático:** toda respuesta de análisis de la nube valida citas contra la evidencia RAG recuperada y tareas válidas del equipo; ante corte de enlace (`enlace_ok=False`), ausencia de clave, timeout o error HTTP (`429`/`503`), cae automáticamente a `determinista+rag` / `pendiente` sin frenar el parte ni la alerta.
+
+### Operación sin enlace y auditoría persistente
+
+- **Cola persistida FIFO (`cola_sincronizacion`, `src/sistema/sincronizacion.py`):** encola en PostgreSQL de forma idempotente cualquier nota o tarea de nube diferida mientras `enlace_ok=False`, sobrevive al apagón (`recuperar_pendientes` al iniciar `agente`), mantiene actualizado `pendientes_sincronizar` y drena en estricto orden `id ASC` al recuperar el enlace hasta quedar en `0`.
+- **Registro consultable de decisiones (`registro_decision`, `src/sistema/control/auditoria.py`):** registra por cada paso `correlation_id`, `tarea`, `destino`, `modelo`, `tools` invocadas con argumentos, `tokens_in/out/cached`, `costo_usd`, `ms` y `cache_hit`, consultable con `python -m sistema.control.auditoria`.
+
+### Mediciones consolidadas TP3
+
+- **Matriz de capacidades (7 tareas, ver [docs/resultados/matriz_capacidades.md](docs/resultados/matriz_capacidades.md)):** `faster-whisper-small` 99,0 % (102 audios) vs `gemini-3.5-flash-lite` ASR 83,3 %; parser determinista 100 %, intérprete determinista 100 %, alerta S1–S4 100 % (<1 ms), análisis local `determinista+rag` 100 % / nube `gemini-3.5-flash-lite` 100 % (p50 `1,09 s`, `$0,000566`/llamada) / `gemini-3.5-flash` 100 % (p50 `7,27 s`, `$0,001252`/llamada), visión `gemini-3.5-flash-lite` 100 % (p50 `1,17 s`, `$0,000460`/llamada), cierres 100 %.
+- **Ejecución local dentro de 4 CPU / 8 GB sin GPU (ver [docs/resultados/ejecucion_local_tp3.md](docs/resultados/ejecucion_local_tp3.md)):** RAM total medida **4.206,2 MiB (4,11 GiB)** (`llm` 2.422,8 · `asr` 896,4 · `emb` 737,2 · `agente` 82,1 · `db` 67,7 MiB); `qwen3.5:2b-q4_K_M` **0,89 tok/s** generación y **36,85 tok/s** prompt eval; nota ASR `completa` **4.213,3 ms** p50; arranque tras corte de luz (`kill` → `start` → primer latido) **11,1 s**.
+- **Costos y optimización (`src/sistema/control/costos.py`):** compactación RAG reduce **`57,0 %`** del contexto previo a la nube; caché LRU+TTL evita recomputar fotos (`sha256`) y análisis repetidos; presupuesto estimado para **1.000 notas (120 órdenes, 40 % con foto)** = **`$0,0901` USD** (`$0,0000` por nota, `$0,000751` por orden), frente a `$0,4416` USD todo-nube y **`$0,0000` USD** en degradación sin enlace.
+- **Verificación oficial TP3 (`tormenta-perfecta`, `fuga-sin-enlace`, `sin-luz`):** **`95,5 / 100 · APRUEBA`**, **0 eliminatorias**, **0 mensajes inválidos** (`E1=100%`, `E2=100%`, `E3=100%`, `F1=100%`, `F2=100%`, `F3=100%`, `B1=100%`, `B2=100%`, `D1=100%`, `D2=100%`, `G1=100%`).

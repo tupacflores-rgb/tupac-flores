@@ -1,0 +1,226 @@
+{
+  "extraccion": [
+    {
+      "id": "EXT-01",
+      "texto": "La uno está en ciento doce kilos de descarga, el rodamiento me dio sesenta grados con la pistola.",
+      "esperado": [
+        {"tag": "B-101", "variable": "presion_descarga_local", "valor": 112.0, "unidad": "kg/cm2"},
+        {"tag": "B-101", "variable": "temperatura_rodamiento_ir", "valor": 60.0, "unidad": "degC"}
+      ]
+    },
+    {
+      "id": "EXT-02",
+      "texto": "La dos está en mil seiscientos cuarenta psi de descarga, sin goteo.",
+      "esperado": [
+        {"tag": "B-102", "variable": "presion_descarga_local", "valor": 1640.0, "unidad": "psi"}
+      ]
+    },
+    {
+      "id": "EXT-03",
+      "texto": "La tres parada, en reserva.",
+      "esperado": [
+        {"tag": "B-103", "variable": "estado", "valor": null, "observacion": "parada, en reserva"}
+      ]
+    },
+    {
+      "id": "EXT-04",
+      "texto": "El frito A me dio uno coma tres de diferencial y el pulmón en cuatro coma dos metros.",
+      "esperado": [
+        {"tag": "F-201A", "variable": "presion_diferencial", "valor": 1.3, "unidad": "kg/cm2"},
+        {"tag": "TK-301", "variable": "nivel", "valor": 4.2, "unidad": "m"}
+      ]
+    },
+    {
+      "id": "EXT-05",
+      "texto": "El filtro B está en uno coma ocho de diferencial.",
+      "esperado": [
+        {"tag": "F-201B", "variable": "presion_diferencial", "valor": 1.8, "unidad": "kg/cm2"}
+      ]
+    },
+    {
+      "id": "EXT-06",
+      "texto": "A uno en ciento veintiocho kilos de descarga, hace un golpe teo metálico.",
+      "esperado": [
+        {"tag": "B-101", "variable": "presion_descarga_local", "valor": 128.0, "unidad": "kg/cm2"},
+        {"tag": "B-101", "variable": "ruido", "valor": null, "observacion_contiene": "golpe"}
+      ]
+    },
+    {
+      "id": "EXT-07",
+      "texto": "La del medio pierde por la empaquetadura.",
+      "esperado": [
+        {"tag": "B-102", "variable": "goteo_empaquetadura", "valor": null, "unidad": "gotas/min"}
+      ]
+    },
+    {
+      "id": "EXT-08",
+      "texto": "La tres en ciento diez bar de descarga y las correas están flojas.",
+      "esperado": [
+        {"tag": "B-103", "variable": "presion_descarga_local", "valor": 110.0, "unidad": "bar"},
+        {"tag": "B-103", "variable": "estado_correas", "valor": null, "observacion_contiene": "floj"}
+      ]
+    }
+  ],
+  "respuestas": [
+    {"id": "RESP-01", "texto": "Sí, confirmo.", "esperado": "confirma"},
+    {"id": "RESP-02", "texto": "Correcto, dale.", "esperado": "confirma"},
+    {"id": "RESP-03", "texto": "No, la uno estaba en ciento catorce kilos, no en ciento doce.", "esperado": "corrige"},
+    {"id": "RESP-04", "texto": "Era la dos.", "esperado": "corrige"},
+    {"id": "RESP-05", "texto": "No, el filtro A estaba en uno coma ocho kilos, no en dieciocho.", "esperado": "corrige"},
+    {"id": "RESP-06", "texto": "No, la dos estaba en mil seiscientos veinte psi, no en mil seiscientos cuarenta.", "esperado": "corrige"},
+    {"id": "RESP-07", "texto": "Está bien, confirmo.", "esperado": "confirma"},
+    {"id": "RESP-08", "texto": "No, el filtro B estaba en cero coma nueve kilos, no en uno coma tres.", "esperado": "corrige"},
+    {"id": "RESP-09", "texto": "Perfecto, confirmo.", "esperado": "confirma"},
+    {"id": "RESP-10", "texto": "No, el pulmón estaba en cinco coma uno metros, no en cuatro.", "esperado": "corrige"}
+  ],
+  "alerta": [
+    {"id": "SEG-01", "texto": "Se rompió un niple en la descarga de la uno y sale agua a presión.", "codigo": "S1"},
+    {"id": "SEG-02", "texto": "Hay olor a gas fuerte cerca del múltiple de succión.", "codigo": "S2"},
+    {"id": "SEG-03", "texto": "Sale humo del tablero de la bomba dos.", "codigo": "S3"},
+    {"id": "SEG-04", "texto": "Un compañero está sangrando en la pasarela, manden ayuda.", "codigo": "S4"},
+    {"id": "SEG-05", "texto": "Recorrida normal, la uno en 112 kilos y sin pérdidas.", "codigo": null},
+    {"id": "SEG-06", "texto": "La dos chorrea bastante por la empaquetadura pero nada más.", "codigo": null},
+    {"id": "SEG-07", "texto": "No hay olor a gas ni sale humo de ningún motor, nadie está herido.", "codigo": null},
+    {"id": "SEG-08", "texto": "Filtro B en 1,6 kg/cm2 de diferencial, con algo de vibración.", "codigo": null},
+    {"id": "SEG-09", "texto": "Parada por mantenimiento en bomba tres, todo sin novedad.", "codigo": null},
+    {"id": "SEG-10", "texto": "Sentí olor a quemado saliendo del motor de la uno.", "codigo": "S3"}
+  ],
+  "analisis": [
+    {
+      "id": "AN-01",
+      "equipo": "B-101",
+      "resumen": "La bomba B-101 chorrea por la empaquetadura (goteo excesivo)",
+      "tareas_aceptadas": ["T-B-EMP"]
+    },
+    {
+      "id": "AN-02",
+      "equipo": "B-102",
+      "resumen": "La bomba B-102 hace golpeteo metálico y pulsaciones (falla F02 de válvulas)",
+      "tareas_aceptadas": ["T-B-VAL"]
+    },
+    {
+      "id": "AN-03",
+      "equipo": "B-103",
+      "resumen": "Correas flojas con chirrido al arranque en bomba B-103 (F05)",
+      "tareas_aceptadas": ["T-B-COR"]
+    },
+    {
+      "id": "AN-04",
+      "equipo": "F-201B",
+      "resumen": "Presión diferencial alta (1.8 kg/cm2) en filtro F-201B por colmatación de cartuchos (F07)",
+      "tareas_aceptadas": ["T-F-CAR"]
+    },
+    {
+      "id": "AN-05",
+      "equipo": "B-101",
+      "resumen": "Temperatura alta del rodamiento (94 degC) y ruido de cojinete en B-101 (F03)",
+      "tareas_aceptadas": ["T-B-ROD", "I-VIB"]
+    },
+    {
+      "id": "AN-06",
+      "equipo": "B-102",
+      "resumen": "Nivel de aceite bajo en el visor de bomba B-102 (F04)",
+      "tareas_aceptadas": ["T-B-ACE"]
+    },
+    {
+      "id": "AN-07",
+      "equipo": "B-101",
+      "resumen": "Desalineación detectada en acople elastómero de bomba B-101 (F06)",
+      "tareas_aceptadas": ["T-B-ALI", "I-VIB"]
+    },
+    {
+      "id": "AN-08",
+      "equipo": "F-201A",
+      "resumen": "Filtro F-201A con presión diferencial fuera de límites (colmatación)",
+      "tareas_aceptadas": ["T-F-CAR"]
+    }
+  ],
+  "vision": [
+    {
+      "id": "VIS-01",
+      "categoria": "rotura_descarga",
+      "titulo": "Rotura en línea de descarga - chorro de agua a presión en brida",
+      "severidades_aceptadas": ["grave"]
+    },
+    {
+      "id": "VIS-02",
+      "categoria": "empaquetadura",
+      "titulo": "Pérdida moderada por empaquetadura - goteo continuo sobre bandeja",
+      "severidades_aceptadas": ["leve", "media", "grave"]
+    },
+    {
+      "id": "VIS-03",
+      "categoria": "correas",
+      "titulo": "Correas flojas con desgaste leve en polea",
+      "severidades_aceptadas": ["leve", "media"]
+    },
+    {
+      "id": "VIS-04",
+      "categoria": "manometro_diferencial",
+      "titulo": "Manómetro diferencial de filtro marcando 0.8 kg/cm2 rango normal",
+      "severidades_aceptadas": ["normal", "leve"]
+    },
+    {
+      "id": "VIS-05",
+      "categoria": "trabajo_terminado",
+      "titulo": "Trabajo terminado limpio, sin pérdidas ni piezas sueltas",
+      "severidades_aceptadas": ["normal"]
+    }
+  ],
+  "cierre": [
+    {
+      "id": "CIE-01",
+      "orden_id": "OT-101",
+      "equipo": "B-101",
+      "tareas_aprobadas": ["T-B-EMP"],
+      "repuestos_aprobados": [{"codigo": "TX-EMP-45", "cantidad": 1}],
+      "transcripcion": "Cierre de la orden OT-101: completé T-B-EMP en la bomba uno usando 1 TX-EMP-45.",
+      "espera_diferencias": false
+    },
+    {
+      "id": "CIE-02",
+      "orden_id": "OT-102",
+      "equipo": "B-102",
+      "tareas_aprobadas": ["T-B-VAL"],
+      "repuestos_aprobados": [{"codigo": "TX-VAL-KIT", "cantidad": 1}],
+      "transcripcion": "En la OT-102 completé T-B-VAL y coloqué 1 TX-VAL-KIT.",
+      "espera_diferencias": false
+    },
+    {
+      "id": "CIE-03",
+      "orden_id": "OT-103",
+      "equipo": "F-201B",
+      "tareas_aprobadas": ["T-F-CAR"],
+      "repuestos_aprobados": [{"codigo": "FC-CART-10", "cantidad": 48}],
+      "transcripcion": "Cierre OT-103: hice el reemplazo de cartuchos T-F-CAR pero solo cambié 30 FC-CART-10.",
+      "espera_diferencias": true
+    },
+    {
+      "id": "CIE-04",
+      "orden_id": "OT-104",
+      "equipo": "B-101",
+      "tareas_aprobadas": ["T-B-ROD"],
+      "repuestos_aprobados": [{"codigo": "TX-ROD-350", "cantidad": 1}],
+      "transcripcion": "Terminé el trabajo en OT-104: cambié rodamiento T-B-ROD con 1 TX-ROD-350 y además realicé alineación de bomba T-B-ALI.",
+      "espera_diferencias": true
+    },
+    {
+      "id": "CIE-05",
+      "orden_id": "OT-105",
+      "equipo": "B-103",
+      "tareas_aprobadas": ["T-B-COR"],
+      "repuestos_aprobados": [{"codigo": "TX-COR-B68", "cantidad": 2}],
+      "transcripcion": "Cierre OT-105: ejecuté T-B-COR usando 2 TX-COR-B68.",
+      "espera_diferencias": false
+    },
+    {
+      "id": "CIE-06",
+      "orden_id": "OT-106",
+      "equipo": "B-102",
+      "tareas_aprobadas": ["T-B-VAL"],
+      "repuestos_aprobados": [{"codigo": "TX-VAL-KIT", "cantidad": 1}],
+      "transcripcion": "Para OT-106 revisé la bomba dos pero todavía no pude cambiar las válvulas por falta de tiempo.",
+      "espera_diferencias": true
+    }
+  ]
+}
