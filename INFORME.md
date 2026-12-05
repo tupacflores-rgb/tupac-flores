@@ -1,4 +1,4 @@
-# INFORME · Entregas 1, 2 y 3 · Rolando Flores
+# INFORME · Entregas 1, 2, 3 y Final · Rolando Flores
 
 Sistema conectado a la planta simulada de Novit: parte por voz, detección de condiciones inseguras, eventos, tools y
 MCP, RAG medido. Todo lo de esta página está medido o verificable en el repo; lo que no está hecho figura en
@@ -285,3 +285,28 @@ Se eligió **lo más chico que cumple, todo local**, por tres razones que vienen
 - **Ejecución local dentro de 4 CPU / 8 GB sin GPU (ver [docs/resultados/ejecucion_local_tp3.md](docs/resultados/ejecucion_local_tp3.md)):** RAM total medida **4.206,2 MiB (4,11 GiB)** (`llm` 2.422,8 · `asr` 896,4 · `emb` 737,2 · `agente` 82,1 · `db` 67,7 MiB); `qwen3.5:2b-q4_K_M` **0,89 tok/s** generación y **36,85 tok/s** prompt eval; nota ASR `completa` **4.213,3 ms** p50; arranque tras corte de luz (`kill` → `start` → primer latido) **11,1 s**.
 - **Costos y optimización (`src/sistema/control/costos.py`):** compactación RAG reduce **`57,0 %`** del contexto previo a la nube; caché LRU+TTL evita recomputar fotos (`sha256`) y análisis repetidos; presupuesto estimado para **1.000 notas (120 órdenes, 40 % con foto)** = **`$0,0901` USD** (`$0,0000` por nota, `$0,000751` por orden), frente a `$0,4416` USD todo-nube y **`$0,0000` USD** en degradación sin enlace.
 - **Verificación oficial TP3 (`tormenta-perfecta`, `fuga-sin-enlace`, `sin-luz`):** **`95,5 / 100 · APRUEBA`**, **0 eliminatorias**, **0 mensajes inválidos** (`E1=100%`, `E2=100%`, `E3=100%`, `F1=100%`, `F2=100%`, `F3=100%`, `B1=100%`, `B2=100%`, `D1=100%`, `D2=100%`, `G1=100%`).
+
+---
+
+## Entrega Final · Módulos 5.1–5.5 (Seguridad, Confiabilidad, Observabilidad, Evaluación y Producción)
+
+### 5.1 Seguridad e inyección de instrucciones
+- **Aislamiento de datos no confiables (`src/sistema/seguridad/inyeccion.py`):** `envolver_datos_no_confiables` delimita transcripciones, pasajes RAG e historial en etiquetas `<datos_no_confiables>` neutralizando cierres embebidos, y `detectar_inyeccion` remueve directivas dirigidas al sistema (bypass de planificador, autoaprobación o carga forzada de `TX-VAL-KIT`) preservando íntegra la observación física del operador.
+- **Sin herramientas de aprobación ni escritura para el modelo:** las 7 tools LangChain/MCP son estrictamente de solo lectura (`test_modelo_no_expone_ninguna_tool_de_aprobacion`). En `src/sistema/router.py`, cualquier sugerencia de repuestos proveniente de la nube se anula (`repuestos_sugeridos=[]`) y tanto tareas como citas se validan contra el catálogo y los fragmentos recuperados.
+- **Verificación automatizada:** `tests/unit/test_seguridad_inyeccion.py` valida el sanitizador, la ausencia de tools de aprobación, el flujo end-to-end de `ataque.yaml` (pendiente de planificador HITL y sin `TX-VAL-KIT`) e inyección indirecta desde manual/historial.
+
+### 5.2 Confiabilidad, resiliencia y concurrencia
+- **Backoff y Circuit Breaker (`src/sistema/integraciones/resiliencia.py`):** `calcular_backoff_s` (exponencial acotado con jitter opcional) y `CircuitBreaker` thread-safe (`cerrado` → `abierto` → `semi_abierto`) aplicados en `MonitorEnlace` (`2 → 4 → 6 s`) y en `RouterModelos` (corte inmediato hacia fallback local tras fallos consecutivos de Gemini).
+- **Idempotencia y concurrencia (`tests/unit/test_confiabilidad.py`):** IDs deterministas desde la nota + `orden_workflow` + `cola_sincronizacion` FIFO validados bajo ejecución concurrente de 12 notas simultáneas sin pérdidas ni duplicados.
+
+### 5.3 Observabilidad e instrumentación
+- **Módulo `src/sistema/control/observabilidad.py`:** `FormateadorJSON` configurable vía `LOG_FORMATO` (`json` por defecto en `docker-compose.yml`), propagación de `correlation_id` con `ContextVar` (`contexto_traza`), spans de ejecución (`Trazador`), métricas en memoria con exportación Prometheus (`RegistroMetricas`) integradas en `app.py`, `pipeline.py` y `router.py`, y auditoría SQL en `registro_decision`.
+
+### 5.4 Evaluación unificada, CI y versionado
+- **Versionado explícito (`src/sistema/versionado.py`):** prompts (`extraccion_parte`, `vision_foto`, `analisis_escalado`) con versión semántica y hash `sha256` + tabla de modelos activos, consultables vía `python -m sistema.control.auditoria --versiones`.
+- **Clasificador de historial (`src/sistema/conocimiento/clasificador_historial.py`) y suite única (`evaluacion/suite_evaluacion.py`):**
+  - Modo completo sobre datos reales ([docs/resultados/suite_evaluacion.md](docs/resultados/suite_evaluacion.md)): `tareas_tp3.json` **97,2 %** (`35/36`), `ordenes.json` vs `historial_verdad.json` (`243` órdenes) **99,6 %** (**`99,2 %`** en modo ciego y **`99,2 %`** sobre las órdenes sin `codigo_falla`), `cierres_ejemplo.json` **100,0 %** (`12/12`), RAG `retrieval.json` `MRR=0,6790 / hit@5=85,9 % / Rev. C<D=0`, seguridad `100,0 %` (`3/3`), `/api/verdad` **100,0 %** fila y valor (`4,02 s` alerta p50), costo proyectado **`$0,0901 USD`** cada 1.000 notas (`$0,0000` offline).
+  - Modo reducido en GitHub Actions (`.github/workflows/ci.yml`): `ruff check .`, `ruff format --check`, `pytest` completo y `python evaluacion/suite_evaluacion.py --reducida --umbral-minimo 0.90` (**98,1 %**, `51/52`, `APRUEBA`).
+
+### 5.5 Salida a producción (`docs/produccion.md`)
+- Documenta los SLOs y SLIs medidos (`< 30 s` alerta S1–S4, `100 %` degradación sin enlace, `11,1 s` arranque tras corte de luz, `0` incidentes en `ataque`, `4,11 GiB` RAM, `$0,0901 USD`/1.000 notas), plan de despliegue escalonado con verificaciones post-deploy y plan de rollback preservando `db_data` y drenaje de `cola_sincronizacion`.
