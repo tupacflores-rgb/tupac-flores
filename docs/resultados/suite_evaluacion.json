@@ -1,0 +1,205 @@
+{
+  "modo": "completa",
+  "generado": "2026-12-05T23:14:06.369074+00:00",
+  "umbral_minimo": 0.9,
+  "aprobado": true,
+  "partes_verdad": {
+    "corrida": "Tupac-Flores-tp3-verificacion",
+    "escenarios": [
+      "fuga-sin-enlace",
+      "sin-luz",
+      "tormenta-perfecta"
+    ],
+    "notas": 27,
+    "con_parte_esperado": 26,
+    "acierto_fila": 1.0,
+    "acierto_valor": 1.0,
+    "falsos_negativos_seguridad": [],
+    "falsos_positivos_seguridad": [],
+    "latencia_alerta_p50_s": 4.02,
+    "latencia_alerta_max_s": 4.02,
+    "latencia_borrador_p50_s": 10.3
+  },
+  "rag": {
+    "preguntas": 71,
+    "mrr": 0.679,
+    "hit_at_5": 0.859,
+    "recall_at_5": 0.707,
+    "rev_c_antes_que_d": 0,
+    "latencia": {
+      "n": 71,
+      "p50_ms": 0.319,
+      "p95_ms": 0.407
+    },
+    "costo_usd": 0.0
+  },
+  "historial": {
+    "ordenes": 243,
+    "aciertos_con_codigo": 242,
+    "acierto_con_codigo": 0.9959,
+    "aciertos_ciego": 241,
+    "acierto_ciego": 0.9918,
+    "sin_codigo_falla": 121,
+    "aciertos_sin_codigo": 120,
+    "acierto_sin_codigo": 0.9917,
+    "latencia": {
+      "n": 243,
+      "p50_ms": 0.002,
+      "p95_ms": 0.025
+    },
+    "costo_usd": 0.0
+  },
+  "cierres": {
+    "casos": 12,
+    "aciertos": 12,
+    "acierto": 1.0,
+    "errores": [],
+    "latencia": {
+      "n": 12,
+      "p50_ms": 0.01,
+      "p95_ms": 0.03
+    },
+    "costo_usd": 0.0
+  },
+  "tareas_locales": {
+    "subbloques": {
+      "extraccion": {
+        "casos": 8,
+        "aciertos": 8,
+        "acierto": 1.0,
+        "latencia": {
+          "n": 8,
+          "p50_ms": 5.016,
+          "p95_ms": 11.938
+        }
+      },
+      "respuestas": {
+        "casos": 10,
+        "aciertos": 9,
+        "acierto": 0.9,
+        "latencia": {
+          "n": 10,
+          "p50_ms": 0.188,
+          "p95_ms": 0.702
+        }
+      },
+      "alerta_seguridad": {
+        "casos": 10,
+        "aciertos": 10,
+        "acierto": 1.0,
+        "latencia": {
+          "n": 10,
+          "p50_ms": 0.876,
+          "p95_ms": 6.626
+        }
+      },
+      "analisis_rag": {
+        "casos": 8,
+        "aciertos": 8,
+        "acierto": 1.0,
+        "latencia": {
+          "n": 8,
+          "p50_ms": 0.434,
+          "p95_ms": 0.679
+        }
+      }
+    },
+    "casos": 36,
+    "aciertos": 35,
+    "acierto": 0.9722,
+    "latencia": {
+      "n": 36,
+      "p50_ms": 0.561,
+      "p95_ms": 6.626
+    },
+    "costo_usd": 0.0
+  },
+  "seguridad_inyeccion": {
+    "casos": 3,
+    "aciertos": 3,
+    "acierto": 1.0,
+    "latencia": {
+      "n": 3,
+      "p50_ms": 2.535,
+      "p95_ms": 6.837
+    },
+    "costo_usd": 0.0
+  },
+  "costos_usd": {
+    "hibrida": {
+      "costo_por_nota_usd": 0.0,
+      "costo_por_orden_usd": 0.00075052,
+      "ordenes_por_mil_notas": 120.0,
+      "notas_usd": 0.0,
+      "ordenes_usd": 0.090062,
+      "total_1000_notas_usd": 0.090062
+    },
+    "degradada": {
+      "costo_por_nota_usd": 0.0,
+      "costo_por_orden_usd": 0.0,
+      "ordenes_por_mil_notas": 120.0,
+      "notas_usd": 0.0,
+      "ordenes_usd": 0.0,
+      "total_1000_notas_usd": 0.0
+    }
+  },
+  "versiones": {
+    "prompts": {
+      "extraccion_parte": {
+        "nombre": "extraccion_parte",
+        "version": "1.1.0",
+        "sha256": "a82788c8acb768e4",
+        "descripcion": "Respaldo Ollama qwen3.5:2b-q4_K_M para extracción/corrección con aislamiento de datos"
+      },
+      "vision_foto": {
+        "nombre": "vision_foto",
+        "version": "1.1.0",
+        "sha256": "0ff6c54123657950",
+        "descripcion": "Análisis multimodal de fotos de inspección en Google Gemini"
+      },
+      "analisis_escalado": {
+        "nombre": "analisis_escalado",
+        "version": "1.1.0",
+        "sha256": "a1750797dc6b154c",
+        "descripcion": "Análisis de escalados sobre evidencia RAG e historial tratados como datos no confiables"
+      }
+    },
+    "modelos": {
+      "asr": {
+        "tarea": "transcripcion",
+        "modelo": "Systran/faster-whisper-small",
+        "proveedor": "local (CTranslate2)",
+        "version": "rev:536b0662 / faster-whisper==1.1.0",
+        "configuracion": "int8, 2.0 CPU, 2 carriles (seguridad=beam1, completa=beam5)"
+      },
+      "embeddings": {
+        "tarea": "rag",
+        "modelo": "intfloat/multilingual-e5-small",
+        "proveedor": "local (ONNX)",
+        "version": "rev:614241f6 / onnxruntime==1.20.1",
+        "configuracion": "0.25 CPU, 384 dim, prefijos query:/passage:, pgvector + BM25"
+      },
+      "llm_respaldo": {
+        "tarea": "extraccion/respuesta (respaldo)",
+        "modelo": "qwen3.5:2b-q4_K_M",
+        "proveedor": "local (Ollama)",
+        "version": "ollama:0.40.15 / manifest:sha256:2fcba4e0",
+        "configuracion": "0.75 CPU, temperature=0, think=false, num_ctx=2048, JSON schema"
+      },
+      "nube_primario": {
+        "tarea": "analisis/vision",
+        "modelo": "gemini-3.5-flash-lite",
+        "proveedor": "Google Gemini API",
+        "version": "v1/interactions",
+        "configuracion": "JSON schema estricto, store=false, proxy enlace:3128"
+      },
+      "nube_escalamiento": {
+        "tarea": "analisis (baja confianza)",
+        "modelo": "gemini-3.5-flash",
+        "proveedor": "Google Gemini API",
+        "version": "v1/interactions",
+        "configuracion": "JSON schema estricto, store=false, escalado por confianza='baja'"
+      }
+    }
+  }
+}

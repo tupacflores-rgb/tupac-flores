@@ -1,0 +1,37 @@
+name: CI · Calidad y Evaluación Regresiva
+
+on:
+  push:
+    branches: ["main", "entrega-*"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  calidad-y-evaluacion:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Instalar dependencias de desarrollo
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Linter (ruff check)
+        run: ruff check .
+
+      - name: Formato (ruff format --check)
+        run: ruff format --check src tests evaluacion
+
+      - name: Pruebas unitarias, contrato e infraestructura
+        run: pytest tests/unit tests/infra tests/test_contrato_importa.py tests/test_bloquear_privados.py -q
+
+      - name: Suite reducida de evaluación regresiva (umbral >= 90 %)
+        run: python evaluacion/suite_evaluacion.py --reducida --umbral-minimo 0.90
