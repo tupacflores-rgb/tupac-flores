@@ -50,6 +50,7 @@ services:
       GEMINI_MODELO_ESCALAMIENTO: ${GEMINI_MODELO_ESCALAMIENTO:-gemini-3.5-flash}
       GEMINI_MODELO_VISION: ${GEMINI_MODELO_VISION:-gemini-3.5-flash-lite}
       ENLACE_DESTINO: ${ENLACE_DESTINO:-generativelanguage.googleapis.com:443}
+      LOG_FORMATO: ${LOG_FORMATO:-json}
     volumes:
       - agente-journal:/var/lib/sistema/journal
       - agente-fotos:/var/lib/sistema/fotos

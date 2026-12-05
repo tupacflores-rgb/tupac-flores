@@ -87,6 +87,7 @@ class Config:
     presupuesto_pasos: int = 12
     presupuesto_tokens: int = 4000
     timeout_nota_s: float = 120.0
+    log_formato: str = "json"
 
     @classmethod
     def desde_entorno(cls, env: dict[str, str] | None = None) -> Config:
@@ -126,4 +127,5 @@ class Config:
             presupuesto_pasos=int(e.get("PRESUPUESTO_PASOS", d.presupuesto_pasos)),
             presupuesto_tokens=int(e.get("PRESUPUESTO_TOKENS", d.presupuesto_tokens)),
             timeout_nota_s=float(e.get("TIMEOUT_NOTA_S", d.timeout_nota_s)),
+            log_formato=e.get("LOG_FORMATO", d.log_formato).strip().lower(),
         )

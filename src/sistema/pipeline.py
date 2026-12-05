@@ -21,7 +21,14 @@ from collections.abc import Callable
 
 from planta_contrato import NotaRecorrida
 
-from .control import CorteDePresupuesto, Presupuesto, SesionNota
+from .control import (
+    CorteDePresupuesto,
+    Presupuesto,
+    RegistroMetricas,
+    SesionNota,
+    Trazador,
+    contexto_traza,
+)
 from .deteccion import alertas
 from .deteccion.seguridad import Deteccion, detectar
 from .dominio.catalogo import Catalogo
@@ -122,10 +129,14 @@ class Pipeline:
         presupuesto: Presupuesto | None = None,
         registro=None,
         registro_decisiones=None,
+        trazador: Trazador | None = None,
+        metricas: RegistroMetricas | None = None,
     ):
         self._presupuesto = presupuesto or Presupuesto()
         self._registro = registro
         self._decisiones = registro_decisiones
+        self._trazador = trazador
+        self._metricas = metricas
         self._api = api
         self._asr = asr
         self._guardar = guardar_transcripcion
@@ -187,7 +198,16 @@ class Pipeline:
         """Pasada rápida. La ruta de seguridad se mide pero no se corta: una alerta no se pierde por un
         presupuesto (sesión exenta)."""
         entrada = {"nota": nota, "audio": audio, "t0": self._t0(t_recibida)}
-        self._cadena_seguridad.invoke(entrada, config=self._config_cadena(nota, "seguridad", exenta=True))
+        with contexto_traza(nota.id):
+            if self._trazador is not None:
+                with self._trazador.span(nota.id, "pipeline.seguridad"):
+                    self._cadena_seguridad.invoke(
+                        entrada, config=self._config_cadena(nota, "seguridad", exenta=True)
+                    )
+            else:
+                self._cadena_seguridad.invoke(
+                    entrada, config=self._config_cadena(nota, "seguridad", exenta=True)
+                )
 
     # --- pasada completa -----------------------------------------------------------------------------------
 
@@ -195,7 +215,15 @@ class Pipeline:
         self, nota: NotaRecorrida, t_recibida: float | None = None, audio: bytes | None = None
     ) -> None:
         entrada = {"nota": nota, "audio": audio, "t0": self._t0(t_recibida)}
-        self._cadena_completa.invoke(entrada, config=self._config_cadena(nota, "completa"))
+        t0 = time.monotonic()
+        with contexto_traza(nota.id):
+            if self._trazador is not None:
+                with self._trazador.span(nota.id, "pipeline.completa"):
+                    self._cadena_completa.invoke(entrada, config=self._config_cadena(nota, "completa"))
+            else:
+                self._cadena_completa.invoke(entrada, config=self._config_cadena(nota, "completa"))
+        if self._metricas is not None:
+            self._metricas.observar_ms("nota_completa", (time.monotonic() - t0) * 1000.0)
 
     # --- cadenas LCEL (flujo.py) ---------------------------------------------------------------------------
 
@@ -297,10 +325,15 @@ class Pipeline:
             with self._lock:
                 self._alertadas.discard(nota.id)
         if t_recibida is not None:
+            lat_s = time.monotonic() - t_recibida
+            if self._metricas is not None:
+                self._metricas.observar_ms("alerta_seguridad", lat_s * 1000.0)
+                if ok:
+                    self._metricas.incrementar("alertas_seguridad_emitidas")
             log.warning(
                 "latencia de la alerta de %s: %.2f s desde la recepción (publicada=%s, %s)",
                 nota.id,
-                time.monotonic() - t_recibida,
+                lat_s,
                 ok,
                 origen,
             )
