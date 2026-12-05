@@ -27,7 +27,15 @@ from planta_contrato import EventoSistema, NotaCierre, NotaRecorrida, RespuestaO
 from pydantic import ValidationError
 
 from .config import Config
-from .control import Presupuesto, RegistroConsumo, RegistroDecisiones
+from .control import (
+    Presupuesto,
+    RegistroConsumo,
+    RegistroDecisiones,
+    RegistroMetricas,
+    Trazador,
+    configurar_logging,
+    contexto_traza,
+)
 from .deteccion.eventos import construir as construir_eventos
 from .deteccion.sensores import DetectorSostenido
 from .dominio.catalogo import Catalogo
@@ -36,7 +44,7 @@ from .dominio.tendencia import Tendencia
 from .estado import EstadoCompartido, RelojPlanta
 from .fotos import Fotos
 from .integraciones.asr import ClienteAsr
-from .integraciones.enlace import enlace_arriba
+from .integraciones.enlace import MonitorEnlace
 from .integraciones.gemini import ClienteGemini
 from .integraciones.mqtt import ClienteMqtt, Entrante
 from .integraciones.planta_api import PlantaApi
@@ -116,6 +124,8 @@ class Agente:
         self._catalogo: Catalogo | None = None
         self.consumo = RegistroConsumo(self.base)
         self.decisiones = RegistroDecisiones(self.base)
+        self.trazador = Trazador()
+        self.metricas = RegistroMetricas()
         self.fotos = Fotos(
             lambda url: self.api.descargar(url, timeout_s=3.0, reintentos=2), config.fotos_dir, self.base
         )
@@ -132,6 +142,8 @@ class Agente:
             ),
             registro=self.consumo,
             registro_decisiones=self.decisiones,
+            trazador=self.trazador,
+            metricas=self.metricas,
         )
 
         self.tendencia = Tendencia(self.api.historian, lambda: self.catalogo)
@@ -249,6 +261,7 @@ class Agente:
             cliente_vision_alt=cliente_vision,
             registro=self.decisiones,
             sincronizacion=self.sync,
+            metricas=self.metricas,
         )
         try:
             with grafo_con_postgres(
@@ -311,12 +324,23 @@ class Agente:
             parar.wait(2.0)
 
     def _worker_enlace(self, parar: threading.Event) -> None:
+        monitor = MonitorEnlace(
+            self.config.enlace_proxy,
+            self.config.enlace_destino,
+            intervalo_ok_s=3.0,
+            backoff_base_s=2.0,
+            backoff_max_s=6.0,
+        )
         while not parar.is_set():
-            ok = enlace_arriba(self.config.enlace_proxy, self.config.enlace_destino)
+            ok, espera_s = monitor.verificar()
             if ok != self.estado.enlace_ok:
-                log.warning("enlace %s", "ARRIBA" if ok else "CAÍDO")
+                log.warning(
+                    "enlace %s (circuito=%s)",
+                    "ARRIBA" if ok else "CAÍDO",
+                    monitor.breaker.estado(),
+                )
             self.estado.enlace_ok = ok
-            parar.wait(3.0)
+            parar.wait(espera_s)
 
     def _worker_entrada(self, parar: threading.Event) -> None:
         while not parar.is_set():
@@ -423,20 +447,22 @@ class Agente:
         config = {"configurable": {"thread_id": orden_id}}
         reserva_disponible = self._reserva_disponible(evento.equipo)
         grafo = self._esperar_workflow()
-        with self._workflow_lock:
-            estado = grafo.get_state(config)
-            if estado.metadata is not None:
-                log.info("workflow %s ya iniciado; se ignora el Escalado duplicado", orden_id)
-                return
-            grafo.invoke(
-                {
-                    "evento": evento.model_dump(mode="json"),
-                    "correlation_id": orden_id,
-                    "reserva_disponible": reserva_disponible,
-                    "fotos": [{"url": url} for url in fotos],
-                },
-                config=config,
-            )
+        with contexto_traza(orden_id), self.trazador.span(orden_id, "workflow.iniciar", equipo=evento.equipo):
+            with self._workflow_lock:
+                estado = grafo.get_state(config)
+                if estado.metadata is not None:
+                    log.info("workflow %s ya iniciado; se ignora el Escalado duplicado", orden_id)
+                    return
+                grafo.invoke(
+                    {
+                        "evento": evento.model_dump(mode="json"),
+                        "correlation_id": orden_id,
+                        "reserva_disponible": reserva_disponible,
+                        "fotos": [{"url": url} for url in fotos],
+                    },
+                    config=config,
+                )
+            self.metricas.incrementar("workflows_iniciados")
 
     def _encolar_workflow(self, evento: EventoSistema, fotos: tuple[str, ...] = ()) -> None:
         """Deja la ejecución del grafo al worker dedicado, sin retener el worker de diálogo o MQTT."""
@@ -571,20 +597,23 @@ class Agente:
         except ValidationError as e:
             log.error("nota inválida descartada: %s", e.errors(include_url=False))
             return
-        if self.es_vieja(nota.ts):
-            log.warning(
-                "nota %s descartada: ts=%s está a más de %s h del reloj de la planta (%s)",
-                nota.id,
-                nota.ts.isoformat(),
-                self.config.nota_vieja_horas,
-                self.reloj.ahora().isoformat(),
-            )
-            return
-        if self.guardar_nota(nota):
-            self.fotos.encolar(nota.id, nota.fotos)  # se descargan en su propio hilo
-            self.al_recibir_nota(nota)
-        else:
-            log.info("nota %s repetida (entrega duplicada del broker); ya estaba guardada", nota.id)
+        with contexto_traza(nota.id):
+            if self.es_vieja(nota.ts):
+                log.warning(
+                    "nota %s descartada: ts=%s está a más de %s h del reloj de la planta (%s)",
+                    nota.id,
+                    nota.ts.isoformat(),
+                    self.config.nota_vieja_horas,
+                    self.reloj.ahora().isoformat(),
+                )
+                return
+            if self.guardar_nota(nota):
+                self.metricas.incrementar("notas_recibidas")
+                self.fotos.encolar(nota.id, nota.fotos)  # se descargan en su propio hilo
+                self.al_recibir_nota(nota)
+            else:
+                self.metricas.incrementar("notas_duplicadas")
+                log.info("nota %s repetida (entrega duplicada del broker); ya estaba guardada", nota.id)
 
     def guardar_nota(self, nota: NotaRecorrida) -> bool:
         """Guarda la nota. Con la base caída queda en el journal local con fsync (y cuenta como guardada)."""
@@ -653,9 +682,9 @@ class Agente:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)
     config = Config.desde_entorno()
+    configurar_logging(config.log_formato)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     agente = Agente(config)
     for senal in (signal.SIGTERM, signal.SIGINT):
         signal.signal(senal, lambda *_: agente.sup.parar.set())
