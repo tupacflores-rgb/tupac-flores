@@ -29,9 +29,13 @@ from .control.costos import (
     compactar_evidencia_rag,
     compactar_historial,
 )
+from .control.observabilidad import RegistroMetricas
 from .integraciones.gemini import ClienteGemini, ErrorGemini
+from .integraciones.resiliencia import CircuitBreaker
 from .integraciones.vision import ClienteVision, HallazgoVisual
+from .seguridad.inyeccion import detectar_inyeccion, envolver_datos_no_confiables
 from .sincronizacion import Sincronizacion
+from .versionado import PROMPTS, SYSTEM_ANALISIS_TEXTO, SYSTEM_VISION_TEXTO
 
 log = logging.getLogger("sistema.router")
 
@@ -112,18 +116,9 @@ _SCHEMA_ANALISIS: dict[str, object] = {
     "required": ["confianza", "causas", "tareas_sugeridas", "citas"],
 }
 
-_SYSTEM_VISION = (
-    "Analizás fotografías de inspección de una planta de inyección de agua (bombas, filtros, tanques). "
-    "Devolvé JSON estricto evaluando severidad (normal, leve, media, grave o desconocida), objeto visible "
-    "y descripción técnica concisa sin inventar mediciones."
-)
+_SYSTEM_VISION = SYSTEM_VISION_TEXTO
 
-_SYSTEM_ANALISIS = (
-    "Sos el ingeniero de confiabilidad de una planta de inyección de agua. Dado un evento Escalado, "
-    "fragmentos del manual (evidencia RAG) e historial de órdenes del equipo, seleccioná tareas estándar "
-    "válidas del catálogo y citá ÚNICAMENTE las cadenas exactas presentes en el campo `cita` de la "
-    "evidencia recibida. Si hay incertidumbre o síntomas ambiguos, marcá confianza='baja'."
-)
+_SYSTEM_ANALISIS = SYSTEM_ANALISIS_TEXTO
 
 
 class ClienteAnalisisProtocol(Protocol):
@@ -142,6 +137,8 @@ class RouterModelos:
         registro: RegistroDecisiones | None = None,
         sincronizacion: Sincronizacion | None = None,
         cache: CacheResultados | None = None,
+        circuit_breaker: CircuitBreaker | None = None,
+        metricas: RegistroMetricas | None = None,
     ):
         self._config = config
         self._enlace_ok = enlace_ok
@@ -150,6 +147,8 @@ class RouterModelos:
         self._registro = registro
         self._sync = sincronizacion
         self._cache = cache or CacheResultados(max_items=256, ttl_s=3600.0)
+        self.breaker = circuit_breaker or CircuitBreaker(umbral_fallos=3, ventana_enfriamiento_s=30.0)
+        self._metricas = metricas
 
     def _registrar(
         self,
@@ -167,6 +166,15 @@ class RouterModelos:
         cache_hit: bool = False,
         resultado: dict[str, object] | None = None,
     ) -> None:
+        if self._metricas is not None:
+            if destino == "nube":
+                self._metricas.incrementar("router_llamadas_nube")
+            elif destino == "fallback_local":
+                self._metricas.incrementar("router_fallbacks_locales")
+            elif destino == "cache_local":
+                self._metricas.incrementar("router_cache_hits")
+            if ms > 0:
+                self._metricas.observar_ms(f"router_{tarea}", float(ms))
         if self._registro is None:
             return
         self._registro.registrar(
@@ -242,6 +250,20 @@ class RouterModelos:
             return hallazgo
 
         if self._gemini is not None and self._enlace_ok():
+            if not self.breaker.permitir():
+                self._registrar(
+                    correlation_id,
+                    "vision",
+                    "fallback_local",
+                    "determinista",
+                    tools=[
+                        {"name": "vision_local", "args": {"url": url, "motivo": "circuit_breaker_abierto"}}
+                    ],
+                    resultado={"estado": "pendiente", "error": "circuit_breaker_abierto"},
+                )
+                return HallazgoVisual(
+                    estado="pendiente", severidad="desconocida", error="circuit_breaker_abierto"
+                )
             modelo = self._config.gemini_modelo_vision
             try:
                 resp = self._gemini.generar_json(
@@ -252,6 +274,7 @@ class RouterModelos:
                     imagen=bytes_imagen,
                     mime_type="image/jpeg",
                 )
+                self.breaker.registrar_exito()
                 datos = resp.datos_json if isinstance(resp.datos_json, dict) else {}
                 hallazgo = HallazgoVisual(
                     estado="completa",
@@ -276,6 +299,7 @@ class RouterModelos:
                 )
                 return hallazgo
             except ErrorGemini as exc:
+                self.breaker.registrar_fallo()
                 log.warning("fallback local en visión (%s) para %s: %s", modelo, correlation_id, exc)
                 self._encolar_offline(
                     f"vision:{correlation_id}:{sha[:12]}",
@@ -368,18 +392,56 @@ class RouterModelos:
             )
             return dict(prop_cache), list(ev_cache)
 
-        if self._gemini is not None and self._enlace_ok() and evidencia_compacta:
-            prompt = json.dumps(
+        if self._gemini is not None and self._enlace_ok() and evidencia_compacta and self.breaker.permitir():
+            resumen_seg = detectar_inyeccion(str(evento.get("resumen") or ""))
+            contexto_seg = detectar_inyeccion(texto_contexto[:500])
+            ev_segura = [
+                {
+                    **item,
+                    "titulo": detectar_inyeccion(str(item.get("titulo") or "")).texto_sanitizado,
+                    "texto": detectar_inyeccion(str(item.get("texto") or "")).texto_sanitizado,
+                }
+                for item in evidencia_compacta
+            ]
+            hist_seguro = [
+                {
+                    **item,
+                    "aviso": detectar_inyeccion(str(item.get("aviso") or "")).texto_sanitizado,
+                    "trabajo_realizado": detectar_inyeccion(
+                        str(item.get("trabajo_realizado") or "")
+                    ).texto_sanitizado,
+                }
+                for item in historial_compacto
+            ]
+            inyecciones = sorted(
+                set(resumen_seg.patrones)
+                | set(contexto_seg.patrones)
+                | {
+                    p
+                    for item in evidencia_compacta
+                    for p in detectar_inyeccion(str(item.get("texto") or "")).patrones
+                }
+                | {
+                    p
+                    for item in historial_compacto
+                    for p in detectar_inyeccion(
+                        f"{item.get('aviso') or ''} {item.get('trabajo_realizado') or ''}"
+                    ).patrones
+                }
+            )
+            prompt_json = json.dumps(
                 {
                     "equipo": equipo,
-                    "resumen_evento": evento.get("resumen"),
-                    "contexto": texto_contexto[:500],
-                    "evidencia_rag": evidencia_compacta,
-                    "historial": historial_compacto,
+                    "resumen_evento": resumen_seg.texto_sanitizado,
+                    "contexto": contexto_seg.texto_sanitizado,
+                    "evidencia_rag": ev_segura,
+                    "historial": hist_seguro,
                     "tareas_validas_equipo": sorted(codigos_validos) if codigos_validos else [],
                 },
                 ensure_ascii=False,
             )
+            prompt = envolver_datos_no_confiables("evento_rag_historial", prompt_json)
+            version_prompt = PROMPTS["analisis_escalado"].version
             modelos_intento = [self._config.gemini_modelo_analisis]
             if self._config.gemini_modelo_escalamiento != self._config.gemini_modelo_analisis:
                 modelos_intento.append(self._config.gemini_modelo_escalamiento)
@@ -392,6 +454,7 @@ class RouterModelos:
                         _SCHEMA_ANALISIS,
                         system_instruction=_SYSTEM_ANALISIS,
                     )
+                    self.breaker.registrar_exito()
                     datos = dict(resp.datos_json) if isinstance(resp.datos_json, dict) else {}
                     confianza = str(datos.get("confianza") or "media")
                     # Si el modelo chico reporta baja confianza y existe tier superior, escala.
@@ -407,7 +470,12 @@ class RouterModelos:
                             tokens_cached=resp.tokens_cached,
                             costo_usd=resp.costo_usd,
                             ms=resp.ms,
-                            resultado={"confianza": confianza, "escala_a": modelos_intento[idx + 1]},
+                            resultado={
+                                "confianza": confianza,
+                                "escala_a": modelos_intento[idx + 1],
+                                "prompt_version": version_prompt,
+                                "inyeccion_detectada": inyecciones,
+                            },
                         )
                         continue
 
@@ -437,7 +505,12 @@ class RouterModelos:
                             tokens_cached=resp.tokens_cached,
                             costo_usd=resp.costo_usd,
                             ms=resp.ms,
-                            resultado={"tareas_sugeridas": tareas, "citas": citas},
+                            resultado={
+                                "tareas_sugeridas": tareas,
+                                "citas": citas,
+                                "prompt_version": version_prompt,
+                                "inyeccion_detectada": inyecciones,
+                            },
                         )
                         return propuesta, evidencia_rag
                     log.warning(
@@ -448,6 +521,7 @@ class RouterModelos:
                     )
                     break
                 except ErrorGemini as exc:
+                    self.breaker.registrar_fallo()
                     log.warning("error Gemini (%s) en análisis de %s: %s", modelo, correlation_id, exc)
                     continue
 

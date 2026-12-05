@@ -36,6 +36,8 @@ from .dominio.parte import (
     Fila,
 )
 from .flujo import CallbackConsumo
+from .seguridad.inyeccion import detectar_inyeccion, envolver_datos_no_confiables
+from .versionado import SYSTEM_RESPALDO_EXTRACCION_INTRO
 from .voz.numeros import leer
 from .voz.texto import normalizar
 
@@ -115,9 +117,7 @@ def prompt_sistema(cat: Catalogo) -> str:
         f"Nota: {texto}\nFilas: {json.dumps(filas, ensure_ascii=False)}" for texto, filas in EJEMPLOS
     )
     return (
-        "Convertís la transcripción de una nota de voz de una planta de inyección en filas de un parte. La "
-        "transcripción tiene errores de reconocimiento (palabras pegadas o cambiadas): interpretala. Una fila por "
-        "equipo y variable; solo lo que la nota dice; no repitas filas; no inventes números.\n"
+        f"{SYSTEM_RESPALDO_EXTRACCION_INTRO}\n"
         f"Equipos:\n{equipos}\n"
         "Variables: presion_descarga_local (bombas; kg/cm2, psi o bar), temperatura_rodamiento_ir (degC), "
         "presion_diferencial (filtros; kg/cm2), nivel (tanque; m). Sin número (valor null, texto en observacion): "
@@ -197,27 +197,31 @@ class RespaldoLLM:
 
     def extraer(self, texto: str, cat: Catalogo, nota_id: str = "?") -> Resultado | None:
         """Filas de un texto (o de un tramo) que el parser no interpretó."""
+        sanitizado = detectar_inyeccion(texto).texto_sanitizado
+        dato_envuelto = envolver_datos_no_confiables("nota_operador", sanitizado)
         salida = self._invocar(
-            [("system", prompt_sistema(cat)), ("human", f"Nota: {texto}\nFilas:")],
+            [("system", prompt_sistema(cat)), ("human", f"Nota:\n{dato_envuelto}\nFilas:")],
             nota_id,
             cat,
             tarea="extraccion",
         )
         if salida is None:
             return None
-        return validar(salida.filas, texto, cat)
+        return validar(salida.filas, sanitizado, cat)
 
     def corregir(
         self, respuesta: str, filas: list[Fila], cat: Catalogo, nota_id: str = "?"
     ) -> Resultado | None:
         """Respuesta del operador que el intérprete no entendió: devuelve el parte completo corregido."""
         actual = "; ".join(_describir(f) for f in filas if f.tag)
+        resp_limpia = detectar_inyeccion(respuesta).texto_sanitizado
+        dato_envuelto = envolver_datos_no_confiables("respuesta_operador", resp_limpia)
         salida = self._invocar(
             [
                 ("system", prompt_sistema(cat)),
                 (
                     "human",
-                    f"Parte actual: {actual}\nEl operador respondió: «{respuesta}»\n"
+                    f"Parte actual: {actual}\nEl operador respondió:\n{dato_envuelto}\n"
                     "Devolvé el parte completo con lo que el operador corrige. Si solo confirma o no corrige "
                     "nada, devolvé el parte actual sin cambios.",
                 ),
@@ -228,7 +232,7 @@ class RespaldoLLM:
         )
         if salida is None:
             return None
-        return validar(salida.filas, f"{respuesta} " + actual, cat)
+        return validar(salida.filas, f"{resp_limpia} " + actual, cat)
 
 
 def _describir(f: Fila) -> str:
