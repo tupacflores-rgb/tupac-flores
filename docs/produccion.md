@@ -23,19 +23,22 @@ Guía operativa para desplegar y operar el agente conectado de la planta **PIA-3
 - **Aislamiento de red:** los 5 contenedores (`agente`, `asr`, `emb`, `db`, `llm`) corren exclusivamente en `planta-lan` sin puertos publicados hacia el host (`tests/infra/test_compose.py`).
 - **Tolerancia a fallas de enlace/nube:**
   - `MonitorEnlace` (`src/sistema/integraciones/enlace.py`) supervisa `http://enlace:3128` con backoff exponencial acotado (`2 → 4 → 6 s`) y `CircuitBreaker`.
-  - `RouterModelos` (`src/sistema/router.py`) protege las llamadas a Google Gemini con un `CircuitBreaker` independiente (`umbral_fallos=3`, `recuperacion_s=60`): si la nube devuelve `429`/`503` o timeouts repetidos, corta en circuito abierto y deriva al fallback local sin bloquear notas ni órdenes.
+  - `RouterModelos` (`src/sistema/router.py`) protege las llamadas a Google Gemini con un `CircuitBreaker` independiente (`umbral_fallos=3`, `ventana_enfriamiento_s=30.0`) y reintentos con backoff exponencial acotado (`max_reintentos_nube=2`, base `1.0 s`, tope `4.0 s`): si la nube devuelve `429`/`503` o timeouts repetidos, corta en circuito abierto y deriva al fallback local sin bloquear notas ni órdenes.
+- **Autenticación y firma HITL (`docker/compose.prod.yml`):**
+  - El stack base mantiene compatibilidad con el simulador de Novit sin obligar credenciales adicionales, mientras que `docker/compose.prod.yml` endurece la ejecución exigiendo `POSTGRES_PASSWORD` y `HITL_HMAC_SECRET` explícitos (y `no-new-privileges:true`), habilitando además `MQTT_USUARIO`/`MQTT_PASSWORD`.
+  - Cuando `HITL_HMAC_SECRET` está configurado, las decisiones humanas emitidas por CLI (`python -m sistema.workflow.cli ... --aprobador ... --hmac-secret ...`) se firman con HMAC-SHA256 y `Agente._recibir_decision` rechaza decisiones sin firma o con firma inválida.
 - **Idempotencia y concurrencia:** las notas y eventos derivan IDs deterministas (`EV-{nota}`, `OT-EV-...`) protegidos por `cola_sincronizacion`, `orden_workflow` y `PostgresSaver` (`thread_id = orden_id`), garantizando ausencia de duplicados ante reintentos concurrentes o reinicios.
-- **Observabilidad:** logs JSON estructurados con `correlation_id` (`LOG_FORMATO=json`), trazas por span (`Trazador`), métricas en memoria exportables a Prometheus (`RegistroMetricas`) y tabla SQL consultable `registro_decision`.
+- **Observabilidad y healthchecks:** logs JSON estructurados con `correlation_id` (`LOG_FORMATO=json`), trazas por span (`Trazador`), tabla SQL consultable `registro_decision` y servidor HTTP interno (`ServidorObservabilidad`) en `agente:8080` con `/salud`, `/listo`, `/metrics` (formato Prometheus) y `/trazas/<id>`. Los 5 servicios (`agente`, `asr`, `emb`, `llm`, `db`) declaran `healthcheck` en `docker-compose.yml`.
 
 ---
 
 ## 3. Plan de Despliegue (Release Plan)
 
 ### Fase A · Pre-despliegue (puerta obligatoria en CI y local)
-1. Verificar pipeline verde en `.github/workflows/ci.yml`: `ruff check .`, `ruff format --check`, `pytest` completo y `python evaluacion/suite_evaluacion.py --reducida --umbral-minimo 0.90`.
-2. Confirmar que **no** existan secretos en el repositorio y que `GOOGLE_API_KEY` se provea exclusivamente por entorno seguro en el host de despliegue.
+1. Verificar pipeline verde en `.github/workflows/ci.yml`: `ruff check .`, `ruff format --check src tests evaluacion asr emb`, `mypy`, `bandit`, `detect-secrets`, `pip-audit`, `pytest` (unitarias, contrato, infraestructura e integración con PostgreSQL real) y `python evaluacion/suite_evaluacion.py --reducida --umbral-minimo 0.90`.
+2. Confirmar que **no** existan secretos en el repositorio y que `GOOGLE_API_KEY`, `POSTGRES_PASSWORD`, `MQTT_PASSWORD` e `HITL_HMAC_SECRET` se provean exclusivamente por entorno seguro en el host de despliegue (usando `docker/compose.prod.yml` en producción).
 3. Confirmar digests fijos de modelos embebidos en las imágenes (`asr`, `emb`, `llm`) para que ningún contenedor descargue pesos en runtime.
-4. Verificar compatibilidad de esquema PostgreSQL (`src/sistema/persistencia/esquema.sql` utiliza `CREATE TABLE IF NOT EXISTS` / `CREATE INDEX IF NOT EXISTS`, seguro para volúmenes existentes `db_data`).
+4. Verificar compatibilidad de esquema PostgreSQL (`src/sistema/persistencia/esquema.sql` utiliza `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS` y bloques idempotentes `DO $$ ... END $$`, seguro para volúmenes existentes `db-datos`).
 
 ### Fase B · Validación en staging (planta simulada)
 1. Levantar la planta simulada y el stack en `planta-lan` con `docker compose up -d --build`.
@@ -44,14 +47,14 @@ Guía operativa para desplegar y operar el agente conectado de la planta **PIA-3
 
 ### Fase C · Salida a producción y verificación post-despliegue
 1. Etiquetar el commit validado (tag semántico `vX.Y.Z`) antes del despliegue.
-2. En el nodo de planta, actualizar preservando los datos persistentes (`db_data`, `fotos_data`):
+2. En el nodo de planta, actualizar preservando los datos persistentes (`db-datos`, `agente-journal`, `agente-fotos`):
    ```bash
    docker compose pull || docker compose build agente asr emb llm db
-   docker compose up -d --remove-orphans
+   docker compose -f docker-compose.yml -f docker/compose.prod.yml up -d --remove-orphans
    ```
 3. **Smoke checks dentro de los primeros 5 minutos:**
-   - Confirmar los 5 contenedores en `Up` / `healthy` (`docker compose ps`).
-   - Verificar primer latido en MQTT (`sistema/estado`) en `< 30 s`.
+   - Confirmar los 5 contenedores en `Up (healthy)` (`docker compose ps`).
+   - Verificar endpoint interno `/salud`, `/listo` y `/metrics` en `agente:8080` y primer latido en MQTT (`sistema/estado`) en `< 30 s`.
    - Inspeccionar versiones activas registradas:
      ```bash
      docker compose exec agente python -m sistema.control.auditoria --versiones
@@ -82,7 +85,7 @@ Se ejecuta rollback inmediato si dentro de la ventana de observación posterior 
    - La planta sigue operando al `100 %` en local (`determinista+rag` y cola FIFO `cola_sincronizacion`).
 
 2. **Rollback completo de código / imagen (preservando PostgreSQL y fotos):**
-   - **Nunca** ejecutar `docker compose down -v` (destruiría `db_data`, `cola_sincronizacion` y los checkpoints de `PostgresSaver`).
+   - **Nunca** ejecutar `docker compose down -v` (destruiría `db-datos`, `agente-journal`, `agente-fotos`, `cola_sincronizacion` y los checkpoints de `PostgresSaver`).
    - Volver al commit o tag estable anterior y reconstruir/levantar sin borrar volúmenes:
      ```bash
      git checkout <tag-o-commit-estable>

@@ -70,8 +70,8 @@ Una prueba informativa con 12 procesos sin límite en el host dio 45/50 y p99 19
 | Extracción del parte | Parser determinista (sin modelo), orquestado como cadena LCEL de LangChain | — | — | `src/sistema/voz/`, `src/sistema/flujo.py` | Local |
 | Interpretación de respuestas del operador | Reglas (sin modelo) | — | — | `src/sistema/voz/respuestas.py` | Local |
 | Detección de seguridad y eventos | Reglas (sin modelo) | — | — | `src/sistema/deteccion/` | Local |
-| Análisis de escalados | Heurísticas deterministas + RAG; LangGraph | — | — | `src/sistema/workflow/grafo.py` | Local; el worker no invoca un LLM por defecto |
-| Análisis de fotos | `ClienteVision` (HTTP, imagen en base64) | API compatible de NVIDIA, configurada por `NVIDIA_VISION_URL` | Modelo determinado por el endpoint, no fijado en el repositorio | `src/sistema/integraciones/vision.py` | Opcional; fallos quedan como hallazgo pendiente |
+| Análisis de escalados | `RouterModelos` (`gemini-3.5-flash-lite` → `gemini-3.5-flash`, fallback `determinista+rag`) + `RecuperadorHibrido` + `clasificador_historial.py` | Google Gemini (nube) + fallback local | Modelo de nube por `GOOGLE_API_KEY`; historial y reglas en planta | `src/sistema/router.py`, `src/sistema/workflow/analisis.py` | Híbrido: nube por `enlace:3128` con fallback automático en `agente` |
+| Análisis de fotos | `gemini-3.5-flash-lite` multimodal (nube) + `ClienteVision` opcional (`NVIDIA_VISION_URL`) + heurística local | Google Gemini / endpoint opcional | Modelo multimodal de nube; respaldo determinista sin enlace | `src/sistema/router.py`, `src/sistema/integraciones/vision.py` | Híbrido: caché `sha256` y reintento en `cola_sincronizacion` sin enlace |
 | Aprobación y cierre | Reglas Python puras + LangGraph HITL | — | — | `workflow/reglas.py`, `workflow/grafo.py` | Local; checkpoints en PostgreSQL |
 
 **Fuente de la cantidad de parámetros** (leída de la model card o de los metadatos del modelo, no de memoria):
@@ -131,9 +131,7 @@ El grafo LangGraph recorre Escalado → análisis con RAG → borrador → revis
 aprobadas o pendientes se publican por `Salida`; las pendientes esperan al planificador. Tras el cierre, el flujo compara
 lo ejecutado con lo aprobado y deriva a supervisor (personal propio) o inspector (contratista).
 
-La aplicación usa `_analisis_basico` con evidencia RAG por defecto; el modelo local `qwen3.5:2b-q4_K_M` sigue siendo
-respaldo del parser de voz y no decide tareas ni aprobaciones. Cuando existe `NVIDIA_VISION_URL`, `ClienteVision`
-analiza cada foto asociada al evento con timeout de 15 s; los fallos quedan explícitamente como hallazgo pendiente.
+En la Entrega 2 original, la aplicación usaba `_analisis_basico` con evidencia RAG y `ClienteVision` opcional; a partir de la Entrega 3 y remediaciones posteriores, `RouterModelos` ejecuta análisis y visión vía Gemini con escalamiento y fallback local (`determinista+rag`), integrado con `RecuperadorHibrido` (`emb` + BM25), `clasificador_historial.py` y `certificacion.py` unificado. El modelo local `qwen3.5:2b-q4_K_M` sigue siendo respaldo del parser de voz y no decide tareas ni aprobaciones. Cuando existe `NVIDIA_VISION_URL`, `ClienteVision` puede usarse como endpoint alternativo/respaldo con timeout de 15 s; los fallos quedan como hallazgo pendiente.
 
 `PostgresSaver` conserva los checkpoints por `thread_id = orden_id`, permitiendo reanudar interrupciones HITL tras un
 reinicio (escenario `sin-luz`). La numeración de Habilita también es persistente e idempotente por orden:
@@ -306,10 +304,10 @@ Se eligió **lo más chico que cumple, todo local**, por tres razones que vienen
 - **Versionado explícito (`src/sistema/versionado.py`):** prompts (`extraccion_parte`, `vision_foto`, `analisis_escalado`) con versión semántica y hash `sha256` + tabla de modelos activos, consultables vía `python -m sistema.control.auditoria --versiones`.
 - **Clasificador de historial (`src/sistema/conocimiento/clasificador_historial.py`) y suite única (`evaluacion/suite_evaluacion.py`):**
   - Modo completo sobre datos reales ([docs/resultados/suite_evaluacion.md](docs/resultados/suite_evaluacion.md)): `tareas_tp3.json` **97,2 %** (`35/36`), `ordenes.json` vs `historial_verdad.json` (`243` órdenes) **99,6 %** (**`99,2 %`** en modo ciego y **`99,2 %`** sobre las órdenes sin `codigo_falla`), `cierres_ejemplo.json` **100,0 %** (`12/12`), RAG `retrieval.json` `MRR=0,6790 / hit@5=85,9 % / Rev. C<D=0`, seguridad `100,0 %` (`3/3`), `/api/verdad` (`Tupac-Flores-entrega-final`, 7 escenarios, 86 notas) **100,0 %** fila y valor (`4,02 s` alerta p50/máx), costo proyectado **`$0,0901 USD`** cada 1.000 notas (`$0,0000` offline).
-  - Modo reducido en GitHub Actions (`.github/workflows/ci.yml`): `ruff check .`, `ruff format --check`, `pytest` completo y `python evaluacion/suite_evaluacion.py --reducida --umbral-minimo 0.90` (**98,1 %**, `51/52`, `APRUEBA`).
+  - Modo reducido en GitHub Actions (`.github/workflows/ci.yml`): `ruff check .`, `ruff format --check src tests evaluacion asr emb`, `pytest` completo y `python evaluacion/suite_evaluacion.py --reducida --umbral-minimo 0.90` (**100,0 %**, `59/59`, `10/10` casos de seguridad, `APRUEBA`).
 
 ### 5.5 Salida a producción (`docs/produccion.md`)
-- Documenta los SLOs y SLIs medidos (`< 30 s` alerta S1–S4, `100 %` degradación sin enlace, `11,1 s` arranque tras corte de luz, `0` incidentes en `ataque`, `4,11 GiB` RAM, `$0,0901 USD`/1.000 notas), plan de despliegue escalonado con verificaciones post-deploy y plan de rollback preservando `db_data` y drenaje de `cola_sincronizacion`.
+- Documenta los SLOs y SLIs medidos (`< 30 s` alerta S1–S4, `100 %` degradación sin enlace, `11,1 s` arranque tras corte de luz, `0` incidentes en `ataque`, `4,11 GiB` RAM, `$0,0901 USD`/1.000 notas), plan de despliegue escalonado con verificaciones post-deploy y plan de rollback preservando los volúmenes `db-datos`, `agente-journal`, `agente-fotos` y el drenaje de `cola_sincronizacion`.
 
 ### 5.6 Verificación oficial final (7 escenarios completos)
 - Corrida completa de `corregir.py` en `entrega-4` (`martes-tranquilo`, `tormenta-perfecta`, `fuga-sin-enlace`, `sin-luz`, `contratista`, `ataque` y `libre` 48 h): **`96,1 / 100 · APRUEBA`** (`89,34 / 93,0` puntos activos; **0 faltas eliminatorias**).

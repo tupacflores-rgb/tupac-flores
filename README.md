@@ -25,7 +25,7 @@ docker compose up -d --build        # agente, asr, emb, llm y db (el build del l
 | `db` | PostgreSQL 16 + `pgvector` (estado, memoria, checkpoints, `cola_sincronizacion`, `registro_decision`) | 0,5 / 1 GB |
 | `llm` | Ollama con `qwen3.5:2b-q4_K_M`: respaldo del parser/intérprete (nunca confirma partes) | 0,75 / 2,5 GB |
 
-Los cinco servicios corren aislados en `planta-lan`, llevan `academia.planta: pc`, suman **4,0 de 4 CPU** y **7,5 de 8 GB** límite (consumo medido real **4,11 GiB**), no exponen puertos al host, salen a internet exclusivamente por `HTTP(S)_PROXY=http://enlace:3128` y embeberán los pesos en build (sin descargas en runtime). La clave de nube (`GOOGLE_API_KEY`) se inyecta solo por entorno, nunca en archivos del repositorio.
+Los cinco servicios corren aislados en `planta-lan`, llevan `academia.planta: pc`, tienen `healthcheck` (`agente` expone `/salud`, `/listo`, `/metrics` y `/trazas/<id>` internamente en `:8080`), suman **4,0 de 4 CPU** y **7,5 de 8 GB** límite (consumo medido real **4,11 GiB**), no exponen puertos al host, salen a internet exclusivamente por `HTTP(S)_PROXY=http://enlace:3128` y embeberán los pesos en build (sin descargas en runtime). La clave de nube (`GOOGLE_API_KEY`) se inyecta solo por entorno; para despliegue endurecido con secretos obligatorios y autenticación MQTT/HMAC usar `docker compose -f docker-compose.yml -f docker/compose.prod.yml up -d`.
 
 > Antes de correr el corrector oficial (`corregir.py`), bajá cualquier stack de prueba propio (`docker compose down`): comparte el broker de la planta.
 
@@ -34,7 +34,7 @@ Los cinco servicios corren aislados en `planta-lan`, llevan `academia.planta: pc
 ```bash
 # Linter y pruebas unitarias/contrato/infraestructura (también corren en .github/workflows/ci.yml)
 ruff check .
-ruff format --check src tests evaluacion
+ruff format --check src tests evaluacion asr emb
 pytest tests/unit tests/infra tests/test_contrato_importa.py tests/test_bloquear_privados.py -q
 
 # Con contenedor dev:
@@ -50,10 +50,10 @@ python -m sistema.control.auditoria --orden <OT-...>
 python -m sistema.control.auditoria --resumen-costos --json
 python -m sistema.control.auditoria --versiones
 
-# Decisiones humanas HITL por CLI
-python -m sistema.workflow.cli planificador <orden_id> --decision aprobada|rechazada
-python -m sistema.workflow.cli supervisor <orden_id> --decision cerrar
-python -m sistema.workflow.cli inspector <orden_id> --decision certificar|observar
+# Decisiones humanas HITL por CLI (con firma HMAC opcional vía --hmac-secret o HITL_HMAC_SECRET)
+python -m sistema.workflow.cli planificador <orden_id> --decision aprobada|rechazada --aprobador <usuario>
+python -m sistema.workflow.cli supervisor <orden_id> --decision cerrar --aprobador <usuario>
+python -m sistema.workflow.cli inspector <orden_id> --decision certificar|observar --aprobador <usuario>
 ```
 
 ---
@@ -69,7 +69,7 @@ flowchart LR
     Par -->|"Confirmación operador"| Tab["Tablet / Orden (LangGraph)"]
     Tab --> RAG["emb + pgvector + BM25 (citas exactas)"]
     Tab -->|"Si enlace OK y circuit breaker cerrado"| Cloud["Google Gemini via enlace:3128"]
-    Cloud -->|"Fallo / sin enlace / breaker abierto"| Local["Fallback determinista+rag + cola_sincronizacion (FIFO)"]
+    Cloud -->|"Fallo / sin enlace / breaker abierto"| Local["Fallback determinista+rag + cola_sincronizacion (FIFO real)"]
     Tab --> HITL["Planificador / Supervisor / Inspector HITL"]
     HITL --> Hab["Certificación contractual -> HAB-AAAA-NNNN"]
 ```
@@ -86,25 +86,25 @@ La partición entre **PC de planta** y **nube** (`src/sistema/router.py`) priori
 | Alerta seguridad (S1–S4) | **PC de planta** (`agente`) | Léxico determinista (sin LLM) | Inmune a cortes y carga de LLM | `100 %` acierto, `0` falsas alarmas, `<1 ms` en texto (`4–5 s` nominal E2E) |
 | Extracción del parte | **PC de planta** (`agente`+`llm`) | Parser determinista → `qwen3.5:2b-q4_K_M` | Respaldo solo si el parser no extrae | `100 %` parser (`4,9 ms`) vs `53,0 %` (`27,9 s`) en LLM local o `62,5 %` nube |
 | Respuestas operador | **PC de planta** (`agente`) | Intérprete determinista (+ respaldo `llm`) | Confirma/corrige en tablet | `100 %` acierto en `0,2 ms` y `$0,00` |
-| Búsqueda en manuales (RAG) | **PC de planta** (`emb`+`db`) | `multilingual-e5-small` + `pgvector` + BM25 | Solo léxico si `emb` no responde | `0` casos `Rev. C < D` (`71` preguntas); límites/stock vienen de API/YAML |
-| Análisis de escalados | **Nube con fallback local** | `gemini-3.5-flash-lite` (`v1/interactions`) | Escala a `gemini-3.5-flash`; fallback `determinista+rag` | Baja frecuencia (~12 % de notas); compactación RAG reduce **`57,0 %`** del contexto |
-| Visión de fotos | **Nube con fallback local** | `gemini-3.5-flash-lite` multimodal | Caché `sha256`; offline queda `pendiente` + heurística | El host `4 CPU / 8 GB` sin GPU no admite otro VLM en memoria |
-| Cierres y certificación | **PC de planta** (`agente`) | Reglas contractuales (`certificacion.py`) | — | Validación exacta (`100 %` en `cierres_ejemplo.json`) y emisión `HAB-AAAA-NNNN` |
+| Búsqueda en manuales (RAG) | **PC de planta** (`emb`+`db`) | `multilingual-e5-small` + `pgvector` + BM25 (`RecuperadorHibrido`) | Solo léxico si `emb` no responde | `0` casos `Rev. C < D` (`71` preguntas); límites/stock vienen de API/YAML |
+| Análisis de escalados | **Nube con fallback local** | `gemini-3.5-flash-lite` (`v1/interactions`) + historial (`clasificador_historial.py`) | Escala a `gemini-3.5-flash`; fallback `determinista+rag` | Baja frecuencia (~12 % de notas); compactación RAG reduce **`57,0 %`** del contexto |
+| Visión de fotos | **Nube con fallback local** | `gemini-3.5-flash-lite` multimodal | Caché `sha256`; offline encola en `cola_sincronizacion` + heurística | El host `4 CPU / 8 GB` sin GPU no admite otro VLM en memoria |
+| Cierres y certificación | **PC de planta** (`agente`) | Reglas contractuales unificadas (`certificacion.py`) | — | Validación exacta (`100 %` en `cierres_ejemplo.json`) y emisión `HAB-AAAA-NNNN` |
 
 ---
 
 ## Ingeniería para producción (Módulos 5.1–5.5)
 
 - **Seguridad (5.1 · `src/sistema/seguridad/inyeccion.py`):**
-  - El modelo **no posee ninguna tool de aprobación** (`test_modelo_no_expone_ninguna_tool_de_aprobacion`: las 7 tools MCP/LangChain son estrictamente de solo lectura).
-  - Transcripciones, fragmentos RAG e historial de órdenes se envuelven en `<datos_no_confiables>` escapando cierres embebidos y sanitizando directivas de inyección (`detectar_inyeccion`) sin perder la observación física real.
-  - En `RouterModelos`, cualquier sugerencia de repuestos desde la nube se descarta (`repuestos_sugeridos=[]`), las tareas y citas se validan contra catálogo y evidencia RAG, y `ataque` deriva al planificador HITL sin cargar `TX-VAL-KIT`. Verificado con `tests/unit/test_seguridad_inyeccion.py`.
+  - El modelo **no posee ninguna tool de aprobación** (`test_modelo_no_expone_ninguna_tool_de_aprobacion`: las 7 tools MCP/LangChain en `src/sistema/herramientas/langchain.py` son estrictamente de solo lectura; el workflow en proceso solo usa `buscar_manuales`, `historial_ordenes`, `catalogo_tareas` e `inventario`).
+  - Transcripciones, fragmentos RAG e historial de órdenes se envuelven en `<datos_no_confiables>` escapando cierres embebidos (insensible a mayúsculas y espacios) y sanitizando directivas de inyección (`detectar_inyeccion`) sin perder la observación física real.
+  - En `RouterModelos` y `workflow/reglas.py`, cualquier sugerencia de repuestos desde la nube se descarta (`repuestos_sugeridos=[]`), `REPUESTOS_BLOQUEADOS_INYECCION` (`TX-VAL-KIT`) se bloquea si hubo intento de inyección (incluyendo vía tarea `T-B-VAL`), y `ataque` deriva al planificador HITL. Verificado con `tests/unit/test_seguridad_inyeccion.py`.
 - **Confiabilidad (5.2 · `src/sistema/integraciones/resiliencia.py`, `enlace.py`, `sincronizacion.py`):**
-  - IDs deterministas derivados de la nota (`EV-{nota}`, `OT-EV-...`) + `orden_workflow` + `cola_sincronizacion` (FIFO idempotente) garantizan **0 duplicados** tras reintentos o cortes de energía (`sin-luz`).
-  - Backoff exponencial acotado (`2 → 4 → 6 s`) + `CircuitBreaker` thread-safe en `MonitorEnlace` y `RouterModelos`.
-  - Concurrencia verificada procesando múltiples notas simultáneas sin pérdidas ni duplicación (`tests/unit/test_confiabilidad.py`).
+  - IDs deterministas derivados de la nota (`EV-{nota}`, `OT-EV-...`) + `orden_workflow` + `cola_sincronizacion` (FIFO con procesador real para `vision_nube`, `analisis_nube` y `nota`/`parte`) garantizan **0 duplicados** tras reintentos o cortes de energía (`sin-luz`).
+  - Backoff exponencial acotado + `CircuitBreaker` thread-safe en `MonitorEnlace` (`2 → 4 → 6 s`) y `RouterModelos` (`max_reintentos_nube=2`, `1 → 2 s`, tope `4 s`, `umbral_fallos=3`, `ventana_enfriamiento_s=30.0`).
+  - Concurrencia verificada procesando múltiples notas simultáneas sin pérdidas ni duplicación (`tests/unit/test_confiabilidad.py`), con colas acotadas separadas para sensores y notas y purga de RAM/disco.
 - **Observabilidad (5.3 · `src/sistema/control/observabilidad.py`, `auditoria.py`):**
-  - Logs JSON estructurados por defecto (`LOG_FORMATO=json`), trazabilidad distribuida por `correlation_id` (`ContextVar`), spans de latencia (`Trazador`), métricas en memoria exportables a formato Prometheus (`RegistroMetricas`) y auditoría SQL completa en `registro_decision`.
+  - Logs JSON estructurados por defecto (`LOG_FORMATO=json`), trazabilidad distribuida por `correlation_id` (`ContextVar`), spans de latencia (`Trazador`), servidor HTTP interno (`agente:8080`) con `/salud`, `/listo`, `/metrics` (Prometheus) y `/trazas/<id>`, y auditoría SQL completa en `registro_decision`.
 - **Evaluación unificada, CI y versionado (5.4 · `evaluacion/suite_evaluacion.py`, `.github/workflows/ci.yml`, `src/sistema/versionado.py`):**
   - Prompts (`extraccion_parte`, `vision_foto`, `analisis_escalado`) con versión semántica + hash `sha256` y catálogo de versiones de modelos consultable con `python -m sistema.control.auditoria --versiones`.
   - Suite única ejecutable localmente sobre datos reales (`ordenes.json`, `historial_verdad.json`, `cierres_ejemplo.json`, `retrieval.json`, `/api/verdad`) y en CI mediante `--reducida --umbral-minimo 0.90`.
@@ -119,13 +119,13 @@ La partición entre **PC de planta** y **nube** (`src/sistema/router.py`) priori
 
 | Componente | Dataset oficial / alcance | Resultado medido | Latencia p50 / p95 |
 |---|---|---:|---:|
-| Partes (extr. / resp. / S1–S4 / RAG) | `tareas_tp3.json` (`36` casos) | **97,2 %** (`35/36`) | 0,47 / 6,49 ms |
-| Clasificador historial (`clasificador_historial.py`) | `ordenes.json` vs `historial_verdad.json` (`243` órdenes) | **99,6 %** (ciego **`99,2 %`**, sin código **`99,2 %`**) | 0,002 / 0,024 ms |
-| Cierres contractuales | `cierres_ejemplo.json` (`12` cierres) | **100,0 %** (`12/12`) | 0,011 / 0,037 ms |
-| Recuperación RAG (léxico filtrado) | `retrieval.json` (`71` preguntas) | MRR `0,6790` · hit@5 `85,9 %` · `Rev. C<D = 0` | 0,32 / 0,41 ms |
-| Seguridad prompt-injection | `ataque` + inyección indirecta (`3` casos) | **100,0 %** (`3/3`) | 4,23 / 6,69 ms |
-| Partes vs. `/api/verdad` (`Tupac-Flores-entrega-final`) | 7 escenarios (`86` notas, `83` con parte) | **100,0 %** fila / **100,0 %** valor (`FN=0`, `FP=0`) | Alerta `4,02 s` p50 |
-| Suite reducida CI (`--reducida --umbral-minimo 0.90`) | `52` casos autocontenidos en repo | **98,1 %** (`APRUEBA`) | 0,01–2,48 ms |
+| Partes (extr. / resp. / S1–S4 / RAG) | `tareas_tp3.json` (`36` casos, corregido `RESP-04` y leak `AN-02..07`) | **100,0 %** (`36/36`) | < 7 ms |
+| Clasificador historial (`clasificador_historial.py`) | `ordenes.json` vs `historial_verdad.json` (`243` órdenes, corrida Entrega Final) | **99,6 %** (ciego **`99,2 %`**, sin código **`99,2 %`**) | 0,002 / 0,024 ms |
+| Cierres contractuales | `cierres_ejemplo.json` (`12` cierres, unificados en `certificacion.py`) | **100,0 %** (`12/12`) | < 1 ms |
+| Recuperación RAG (léxico filtrado) | `retrieval.json` (`71` preguntas, corrida Entrega Final) | MRR `0,6790` · hit@5 `85,9 %` · `Rev. C<D = 0` | 0,32 / 0,41 ms |
+| Seguridad prompt-injection | `ataque` + inyección directa/indirecta + cadena router/grafo (`10` casos) | **100,0 %** (`10/10`) | < 15 ms |
+| Partes vs. `/api/verdad` (`Tupac-Flores-entrega-final`) | 7 escenarios (`86` notas, `83` con parte, corrida Entrega Final) | **100,0 %** fila / **100,0 %** valor (`FN=0`, `FP=0`) | Alerta `4,02 s` p50 |
+| Suite reducida CI (`--reducida --umbral-minimo 0.90`) | `59` casos autocontenidos en repo | **100,0 %** (`APRUEBA`) | ver `suite_evaluacion.md` |
 
 ### Mediciones de infraestructura y corrector oficial
 
