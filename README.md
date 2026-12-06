@@ -1,226 +1,156 @@
 # tupac-flores · Academia Novit 2026 · TP Planta de inyección
 
-Sistema que se conecta a la planta simulada de Novit: recibe las notas de voz del operador, arma el parte por la
-tablet, detecta condiciones inseguras y publica eventos. **Entrega 1:** parte por voz, detección, tools y MCP, RAG
-medido. **Entrega 2:** workflow de órdenes con revisión, aprobación humana, cierre y certificación. **Entrega 3:**
-matriz de capacidades sobre las 7 tareas, router con escalamiento y fallback local automático, cola FIFO persistida sin
-enlace, costos (caching + reducción de contexto) y registro consultable de cada decisión. Resultados completos:
-[INFORME.md](INFORME.md).
+Sistema conectado a la planta simulada de Novit (PIA-3): procesa notas de voz del operador, construye partes diarios por la tablet, detecta condiciones inseguras (`S1`–`S4`) y anomalías sostenidas, orquesta órdenes de mantenimiento con revisión y aprobación HITL (`LangGraph` + `PostgresSaver`), opera sin enlace a internet ni energía tras corte de luz, y protege la ejecución con guardrails anti-inyección, tolerancia a fallas, observabilidad JSON/Prometheus, evaluación unificada, CI y plan de salida a producción.
 
-## Cómo levantarlo
+Detalle histórico y de diseño completo en [INFORME.md](INFORME.md) y operación en producción en [docs/produccion.md](docs/produccion.md).
+
+---
+
+## Cómo levantarlo y probarlo
+
+### 1. Stack en planta (`planta-lan`, 4 CPU / 8 GB sin GPU)
 
 Requiere la planta de Novit levantada (crea la red externa `planta-lan`):
 
 ```bash
 docker compose -p planta -f <repo de la planta>/docker-compose.yml up -d --build
-docker compose up -d --build        # agente, asr, emb, llm y db (el build del llm baja el modelo: ~2,7 GB)
+docker compose up -d --build        # agente, asr, emb, llm y db (el build del llm baja qwen3.5:2b-q4_K_M: ~2,7 GB)
 ```
 
 | Servicio | Qué hace | CPU / memoria |
 |---|---|---|
-| `agente` | MQTT, pipeline de notas, diálogo con la tablet, detección, latido cada 30 s | 0,5 / 1 GB |
-| `asr` | faster-whisper `small` local, dos carriles (seguridad rápida y completa) | 2,0 / 2 GB |
-| `emb` | embeddings e5-small (ONNX) y búsqueda en pgvector | 0,25 / 1 GB |
-| `db` | PostgreSQL 16 con pgvector | 0,5 / 1 GB |
-| `llm` | Ollama con `qwen3.5:2b` (Q4_K_M): respaldo del parser (nunca confirma partes) | 0,75 / 2,5 GB |
+| `agente` | MQTT, pipeline de notas, diálogo con tablet, detección S1–S4, router nube/local, workflow LangGraph | 0,5 / 1 GB |
+| `asr` | `faster-whisper-small` (`int8`) local, dos carriles (seguridad rápida y completa) | 2,0 / 2 GB |
+| `emb` | Embeddings `multilingual-e5-small` (ONNX) y búsqueda en `pgvector` | 0,25 / 1 GB |
+| `db` | PostgreSQL 16 + `pgvector` (estado, memoria, checkpoints, `cola_sincronizacion`, `registro_decision`) | 0,5 / 1 GB |
+| `llm` | Ollama con `qwen3.5:2b-q4_K_M`: respaldo del parser/intérprete (nunca confirma partes) | 0,75 / 2,5 GB |
 
-Los cinco van solo en `planta-lan`, llevan el label `academia.planta: pc`, suman 4,0 de 4 CPU y 7,5 de 8 GB, y salen a
-internet por `HTTP(S)_PROXY=http://enlace:3128`. Los modelos viven dentro de las imágenes; no se descarga nada al
-arrancar. El `client_id` MQTT es `<proyecto de compose>-agente`: dos stacks nunca se pisan la sesión.
+Los cinco servicios corren aislados en `planta-lan`, llevan `academia.planta: pc`, suman **4,0 de 4 CPU** y **7,5 de 8 GB** límite (consumo medido real **4,11 GiB**), no exponen puertos al host, salen a internet exclusivamente por `HTTP(S)_PROXY=http://enlace:3128` y embeberán los pesos en build (sin descargas en runtime). La clave de nube (`GOOGLE_API_KEY`) se inyecta solo por entorno, nunca en archivos del repositorio.
 
-> Antes de correr el corrector oficial, bajá cualquier stack de prueba propio (`docker compose down`): comparte el
-> broker de la planta.
+> Antes de correr el corrector oficial (`corregir.py`), bajá cualquier stack de prueba propio (`docker compose down`): comparte el broker de la planta.
 
-## Qué corre dónde (PC de planta vs. nube)
-
-El criterio de partición separa **tiempo real y alta frecuencia en planta** de **razonamiento semántico/visual bajo
-demanda en nube** (`src/sistema/router.py`), manteniendo **degradación controlada** al 100 % cuando cae el enlace o no
-hay clave API:
-
-| Tarea | Dónde corre | Modelo / motor elegido | Escalamiento / fallback | Por qué en planta o en nube |
-|---|---|---|---|---|
-| Transcripción | **PC de planta** (`asr`) | `faster-whisper-small` (`int8`, 2,0 CPU) | Carril rápido de seguridad + carril completo | La alerta S1–S4 exige `<30 s` reales incluso con el enlace caído (`fuga-sin-enlace`) |
-| Alerta de seguridad (S1–S4) | **PC de planta** (`agente`) | Reglas léxicas deterministas (sin LLM) | Inmune a cortes y carga de LLM | `<1 ms` de inferencia sobre texto, `0` falsas alarmas y `0` dependencia de red |
-| Extracción del parte | **PC de planta** (`agente` + `llm`) | Parser determinista → respaldo `qwen3.5:2b-q4_K_M` | Solo respaldo cuando el parser no extrae | Alta frecuencia (~100 % de notas), `<10 ms` en parser y sin costo por token |
-| Interpretación de respuestas | **PC de planta** (`agente` + `llm`) | Intérprete determinista → respaldo `qwen3.5:2b-q4_K_M` | Confirma/corrige con operador en tablet | Plantillas acotadas del operador virtual (`100 %` acierto determinista) |
-| Búsqueda en manuales (RAG) | **PC de planta** (`emb` + `db`) | `multilingual-e5-small` (ONNX) + pgvector + BM25 | Solo léxico si `emb` no responde | Manuales locales y citas exactas (`MBP-4`, `TX350-D`); límites/stock vienen de API/YAML |
-| Análisis de escalados | **Nube con fallback local** (`router.py`) | `gemini-3.5-flash-lite` (`v1/interactions`) | Escala a `gemini-3.5-flash` si confianza baja; fallback a `determinista+rag` | Menor frecuencia (~12 % de notas) y mayor valor de razonamiento sobre RAG e historial |
-| Visión de fotos | **Nube con fallback local** (`router.py`) | `gemini-3.5-flash-lite` multimodal (o `NVIDIA_VISION_URL`) | Caché `sha256`; offline queda `pendiente` + heurística estructural | El host de `4 CPU / 8 GB` sin GPU no admite otro VLM pesado en memoria |
-| Cierres y certificación | **PC de planta** (`agente`) | Reglas contractuales deterministas | — | Validación exacta de tareas, repuestos, Habilitas (`HAB-AAAA-NNNN`) y montos |
-
-### Operación sin enlace (`E`) y registro consultable de decisiones
-
-- **Cola FIFO persistida (`cola_sincronizacion`):** lo que se procesa o queda pendiente hacia la nube con el enlace caído
-  se encola en PostgreSQL en estricto orden FIFO e idempotente (`src/sistema/sincronizacion.py`), sobrevive a cortes de
-  luz (`sin-luz`) recargándose en el arranque (`recuperar_pendientes`), sube `pendientes_sincronizar` durante el corte y
-  se drena en orden hasta volver a `0` al restablecerse `enlace_ok` (`enlace:3128`).
-- **Registro de cada decisión (`registro_decision`):** cada paso de transcripción, alerta, respaldo LLM, visión, análisis,
-  aprobación y cierre registra modelo/motor, `tools` invocadas con sus argumentos, `tokens_in/out/cached`, `costo_usd`,
-  `ms` y `cache_hit` (`src/sistema/control/auditoria.py`). Se consulta por orden, nota, tarea o resumen agregado:
+### 2. Pruebas, linter, auditoría y suite de evaluación
 
 ```bash
+# Linter y pruebas unitarias/contrato/infraestructura (también corren en .github/workflows/ci.yml)
+ruff check .
+ruff format --check src tests evaluacion
+pytest tests/unit tests/infra tests/test_contrato_importa.py tests/test_bloquear_privados.py -q
+
+# Con contenedor dev:
+docker compose -f docker/compose.dev.yml run --rm dev pytest
+docker compose -f docker/compose.dev.yml run --rm dev ruff check .
+
+# Suite unificada de evaluación (un solo comando)
+python evaluacion/suite_evaluacion.py --reducida --umbral-minimo 0.90
+python evaluacion/suite_evaluacion.py --datos "<clon oficial planta>" --corrida "<dir corrida>" --salida-md docs/resultados/suite_evaluacion.md
+
+# Auditoría de decisiones y versiones activas (prompts y modelos)
 python -m sistema.control.auditoria --orden <OT-...>
 python -m sistema.control.auditoria --resumen-costos --json
-```
+python -m sistema.control.auditoria --versiones
 
-## Tabla de mediciones TP3 (Módulos 4.1–4.4)
-
-### 1. Matriz de capacidades (7 tareas · `evaluacion/matriz_capacidades.py`)
-
-| Tarea | Modelo | Entorno | Casos | Acierto | Latencia p50 | Latencia p95 | Tokens in/out | Costo/llamada (USD) | RAM (MB) |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|
-| `transcripcion` | `faster-whisper-small` | Local (`2,0 CPU`) | 102 | **99,0 %** | 3.900 ms | 5.500 ms | 0 / 0 | `$0,000000` | 1.350 |
-| `transcripcion` | `gemini-3.5-flash-lite` | Nube (Google) | 6 | 83,3 % | 2.015 ms | 2.302 ms | 262 / 33 | `$0,000161` | 0 |
-| `extraccion` | `determinista (parser)` | Local (código) | 8 | **100,0 %** | 4,9 ms | 9,5 ms | 0 / 0 | `$0,000000` | 120 |
-| `extraccion` | `qwen3.5:2b-q4_K_M` | Local (`0,75 CPU`) | 30 | 53,0 % | 27.900 ms | 50.100 ms | 699 / 116 | `$0,000000` | 2.355 |
-| `extraccion` | `gemini-3.5-flash-lite` | Nube (Google) | 8 | 62,5 % | 1.100 ms | 1.319 ms | 108 / 49 | `$0,000155` | 0 |
-| `respuestas` | `determinista (intérprete)` | Local (código) | 10 | **100,0 %** | 0,2 ms | 0,7 ms | 0 / 0 | `$0,000000` | 120 |
-| `respuestas` | `gemini-3.5-flash-lite` | Nube (Google) | 8 | 100,0 % | 1.182 ms | 4.891 ms | 35 / 10 | `$0,000036` | 0 |
-| `alerta` | `determinista (léxico S1-S4)` | Local (código) | 10 | **100,0 %** | 0,9 ms | 6,5 ms | 0 / 0 | `$0,000000` | 120 |
-| `analisis` | `determinista+rag` | Local (`emb`+código) | 8 | **100,0 %** | 0,4 ms | 0,6 ms | 0 / 0 | `$0,000000` | 680 |
-| `analisis` | `gemini-3.5-flash-lite` | Nube (Google) | 7 | **100,0 %** | 1.088 ms | 1.570 ms | 688 / 144 | `$0,000566` | 0 |
-| `analisis` | `gemini-3.5-flash` (escalamiento) | Nube (Google) | 8 | **100,0 %** | 7.267 ms | 10.138 ms | 680 / 165 | `$0,001252` | 0 |
-| `vision` | `determinista (pendiente)` | Local (código) | 5 | 20,0 % | 0,1 ms | 0,2 ms | 0 / 0 | `$0,000000` | 120 |
-| `vision` | `gemini-3.5-flash-lite` | Nube (Google) | 5 | **100,0 %** | 1.174 ms | 1.326 ms | 1.151 / 46 | `$0,000460` | 0 |
-| `cierre` | `determinista (reglas)` | Local (código) | 6 | **100,0 %** | 0,2 ms | 0,7 ms | 0 / 0 | `$0,000000` | 120 |
-
-### 2. Ejecución local dentro de 4 CPU / 8 GB sin GPU (`evaluacion/medicion_local.py`)
-
-| Medición | Resultado real | Detalle |
-|---|---:|---|
-| RAM total stack PC de planta | **4.206,2 MiB (4,11 GiB)** | `agente` 82,1 · `asr` 896,4 · `db` 67,7 · `emb` 737,2 · `llm` 2.422,8 MiB (tope 7,5 / 8,0 GiB) |
-| Throughput `qwen3.5:2b-q4_K_M` (`llm`, `0,75 CPU`) | **0,89 tok/s** gen · **36,85 tok/s** prompt | `think=false`, `num_ctx=1024`, Ollama `0.40.15` |
-| Latencia por nota (`asr` carril `completa`, audio 3 s) | **4.213,3 ms** p50 (máx 4.265,4 ms) | `faster-whisper-small` `int8` en LAN |
-| Arranque tras corte de luz (`kill` → `start` → primer latido) | **11,1 s** | 5 contenedores `academia.planta=pc` hasta `sistema/estado` en MQTT |
-
-### 3. Costos, caching, reducción de contexto y verificación oficial TP3
-
-- **Reducción de contexto (`compactar_evidencia_rag`):** **`57,0 %`** menos caracteres antes de enviar a la nube + `compactar_historial` (máx. 4 órdenes).
-- **Caching:** caché LRU+TTL por `sha256` de foto y firma canónica `(equipo, contexto, citas)`, evitando llamadas repetidas (`$0,00` en hit).
-- **Presupuesto proyectado (1.000 notas y 120 órdenes, 40 % con foto):**
-
-| Escenario operativo | Costo / nota | Costo / orden | Presupuesto 1.000 notas |
-|---|---:|---:|---:|
-| **Arquitectura híbrida elegida (planta + router nube)** | `$0,000000` | `$0,000751` | **`$0,0901`** |
-| **Modo degradado sin enlace / sin nube** | `$0,000000` | `$0,000000` | **`$0,0000`** |
-| **Alternativa todo-nube (referencia)** | `$0,000351` | `$0,000751` | `$0,4416` |
-
-- **Verificación oficial TP3 (`corregir.py` actualizado en `tormenta-perfecta`, `fuga-sin-enlace` y `sin-luz`):**
-  **`95,5 / 100 · APRUEBA`**, **0 faltas eliminatorias**, **0 mensajes inválidos**
-  (`A1=100%`, `A2=76%`, `A3=78%`, `A4a=100%`, `A4b=100%`, `B1=100%`, `B2=100%`, `D1=100%`, `D2=100%`, **`E1=100%`**, **`E2=100%`**, `E3=100%`, `F1=100%`, `F2=100%`, `F3=100%`, `G1=100%`). Detalle: [docs/resultados/matriz_capacidades.md](docs/resultados/matriz_capacidades.md) y [docs/resultados/ejecucion_local_tp3.md](docs/resultados/ejecucion_local_tp3.md).
-
-## Entrega 2: orden y certificación
-
-```mermaid
-flowchart TD
-    E["Escalado (código)"] --> F["analizar_fotos (Visión opcional / fallback código)"]
-    F --> A["analizar_escalado (RAG + código + /api/historial-ordenes)"]
-    A --> B["redactar_orden (código)"]
-    B --> R["revisar_orden (código: citas y repuestos)"]
-    R -->|corregir| B
-    R -->|rechazar| X["rechazar_orden (código)"]
-    R -->|válida| V["evaluar_aprobacion (código + orden_workflow)"]
-    V -->|duplicada| END
-    V -->|aprobada| G["guardar_aprobada (código)"]
-    V -->|pendiente| P["guardar_pendiente (código)"]
-    P --> D["esperar_decision (HITL: planificador)"]
-    D -->|aprobada| G
-    D -->|rechazada| X
-    G --> C["esperar_cierre (MQTT)"]
-    C --> I["interpretar y comparar cierre (código)"]
-    I -->|personal propio| S["esperar_supervisor (HITL: supervisor)"]
-    S --> Z["cerrar_orden (código)"]
-    I -->|contratista| Q["esperar_inspector (HITL: inspector)"]
-    Q --> H["calcular y emitir Habilita (código)"]
-```
-
-- **Workflow determinista / código:** redacción, revisión de citas y repuestos, deduplicación persistente
-  (`orden_workflow`), evaluación de aprobación, comparación de cierre, cálculo y emisión de Habilita (`HAB-AAAA-NNNN`).
-- **RAG / Visión / LLM de respaldo:** `analizar_escalado` consulta el recuperador RAG local y `/api/historial-ordenes`;
-  `analizar_fotos` llama a `NVIDIA_VISION_URL` solo si está configurada (si no, usa fallback determinista local);
-  el LLM de respaldo (`qwen3.5:2b-q4_K_M`) solo actúa en el pipeline de voz, nunca dentro del workflow de órdenes.
-
-`PostgresSaver` conserva cada workflow con `thread_id = orden_id` para reanudarlo tras un reinicio. Si PostgreSQL
-cierra la conexión, el worker recrea el checkpointer y reintenta el evento; la entrada MQTT no espera al grafo durante
-la recuperación, por lo que puede seguir procesando notas de voz.
-La Habilita usa `HAB-AAAA-NNNN`; su monto sale de precios contractuales y repuestos autorizados, nunca del importe
-dictado en el cierre. La validación contractual de cierres (contratos `CT-SVP-2022` / `CT-SVP-2025`, horas extra,
-movilización, recargos y repuestos contra `cierres_ejemplo.json`) vive en `src/sistema/workflow/certificacion.py` y se
-verifica en `tests/unit/test_certificacion_cierres.py`.
-
-### Decisiones humanas HITL (CLI)
-
-Para enviar decisiones humanas de aprobación, cierre o certificación sin broker externo adicional, el paquete incluye
-la CLI `python -m sistema.workflow.cli`:
-
-```bash
+# Decisiones humanas HITL por CLI
 python -m sistema.workflow.cli planificador <orden_id> --decision aprobada|rechazada
 python -m sistema.workflow.cli supervisor <orden_id> --decision cerrar
 python -m sistema.workflow.cli inspector <orden_id> --decision certificar|observar
 ```
 
-- **`--dry-run`:** imprime el tópico y el payload JSON validado por Pydantic sin conectarse al broker MQTT.
-- **`--mqtt-host` / `--mqtt-port`:** host y puerto del broker (por defecto `MQTT_HOST` o `localhost`, y `MQTT_PORT` o `1883`).
-- **Tópicos publicados:** `planta/decisiones/planificador`, `planta/decisiones/supervisor` y
-  `planta/decisiones/inspector`.
+---
 
-## Dependencia provisional del contrato
+## Arquitectura general
 
-`planta_contrato` se instala con pip desde un commit fijo de `NovitSoftware/academia2026-tp`:
-
-```
-planta-contrato @ git+https://github.com/NovitSoftware/academia2026-tp@ab65b95e911731351dba395817a74a8cc60da2b2#subdirectory=contrato
-```
-
-**Provisional, pendiente de confirmación de Novit.** La URL de `docs/contrato.md` (`NovitSoftware/academia2026-planta`)
-devuelve 404. Se eligió este repositorio porque es público y su contenido coincide byte a byte con la copia oficial de la
-planta (234 de 234 archivos). Si Novit indica otra URL o commit, se cambia una sola línea de `pyproject.toml`.
-
-## Desarrollo y pruebas
-
-Las herramientas (ruff, pytest, pre-commit) corren dentro de un contenedor, no en el host:
-
-```bash
-docker compose -f docker/compose.dev.yml run --rm dev pytest          # unitarios, contrato e infraestructura
-docker compose -f docker/compose.dev.yml run --rm dev ruff check .
+```mermaid
+flowchart LR
+    Voz["Voz / Foto / Sensor (MQTT)"] --> Ag["agente (planta-lan)"]
+    Ag -->|"Carril rápido + completo"| ASR["asr (faster-whisper-small)"]
+    ASR --> Seg["Seguridad S1–S4 (<1 ms texto)"]
+    ASR --> Par["Parser determinista (+ respaldo qwen3.5:2b)"]
+    Par -->|"Confirmación operador"| Tab["Tablet / Orden (LangGraph)"]
+    Tab --> RAG["emb + pgvector + BM25 (citas exactas)"]
+    Tab -->|"Si enlace OK y circuit breaker cerrado"| Cloud["Google Gemini via enlace:3128"]
+    Cloud -->|"Fallo / sin enlace / breaker abierto"| Local["Fallback determinista+rag + cola_sincronizacion (FIFO)"]
+    Tab --> HITL["Planificador / Supervisor / Inspector HITL"]
+    HITL --> Hab["Certificación contractual -> HAB-AAAA-NNNN"]
 ```
 
-Pruebas contra servicios reales (marcadas `integracion`, necesitan `docker compose up -d db` y la red `planta-lan`):
-`tests/integracion/test_base_real.py`. Mediciones:
+---
 
-```bash
-sh evaluacion/correr_e1.sh                                  # corrector oficial local + resumen
-python evaluacion/latencia_alerta.py --disparos 50 --cargar-propios   # latencia de alerta de seguridad
-python evaluacion/retrieval.py --docs <clon oficial> --emb http://emb:8000   # RAG: léxico, denso, híbrido
-```
+## Qué corre en PC de planta vs. nube y por qué
 
-## Estructura
+La partición entre **PC de planta** y **nube** (`src/sistema/router.py`) prioriza tiempo real (`< 30 s` en S1–S4), continuidad ante cortes de enlace/energía y presupuesto acotado (`$0,0901 USD` cada 1.000 notas):
 
-```
-src/sistema/
-  app.py, config.py, pipeline.py     agente, configuración y camino de una nota (dos pasadas de ASR)
-  flujo.py                           cadenas LCEL de la nota y callback de consumo (LangChain)
-  voz/                               parser determinista, intérprete de respuestas y diálogo con la tablet
-  deteccion/                         seguridad S1–S4, eventos por equipo, anomalía sostenida de sensores
-  conocimiento/                      corpus, recuperador léxico y híbrido (RAG)
-  herramientas/                      siete tools (StructuredTool de LangChain), servidor MCP y su consumo con langchain-mcp-adapters
-  control/                           presupuesto, costos, caching, compactación y auditoría (`auditoria.py`)
-  persistencia/, integraciones/      Postgres, cola FIFO sin enlace, MQTT, planta API, ASR, Gemini y visión
-  router.py                          router con escalamiento (`flash-lite -> flash`) y fallback local
-  workflow/                          grafo LangGraph, reglas, certificación contractual, decisiones y CLI HITL
-asr/, emb/, llm/                     servicios de transcripción, embeddings y LLM de respaldo (Ollama)
-  respaldo.py                        LLM de respaldo: esquema, prompt y validación determinista
-tests/                               unit/, infra/ (compose), integracion/ (Postgres real)
-evaluacion/                          corrector, latencia de alerta, ASR, RAG, extracción offline
-docs/                                spec-parte.md, rag.md, memoria.md, context-builder.md, resultados/
-```
+| Tarea | Dónde corre | Modelo / motor elegido | Escalamiento / fallback | Justificación medida |
+|---|---|---|---|---|
+| Transcripción | **PC de planta** (`asr`) | `faster-whisper-small` (`int8`, `2,0 CPU`) | Dos carriles (`seguridad` beam1 / `completa` beam5) | `99,0 %` acierto (102 voces) vs `83,3 %` en nube; S1–S4 exige `<30 s` sin enlace |
+| Alerta seguridad (S1–S4) | **PC de planta** (`agente`) | Léxico determinista (sin LLM) | Inmune a cortes y carga de LLM | `100 %` acierto, `0` falsas alarmas, `<1 ms` en texto (`4–5 s` nominal E2E) |
+| Extracción del parte | **PC de planta** (`agente`+`llm`) | Parser determinista → `qwen3.5:2b-q4_K_M` | Respaldo solo si el parser no extrae | `100 %` parser (`4,9 ms`) vs `53,0 %` (`27,9 s`) en LLM local o `62,5 %` nube |
+| Respuestas operador | **PC de planta** (`agente`) | Intérprete determinista (+ respaldo `llm`) | Confirma/corrige en tablet | `100 %` acierto en `0,2 ms` y `$0,00` |
+| Búsqueda en manuales (RAG) | **PC de planta** (`emb`+`db`) | `multilingual-e5-small` + `pgvector` + BM25 | Solo léxico si `emb` no responde | `0` casos `Rev. C < D` (`71` preguntas); límites/stock vienen de API/YAML |
+| Análisis de escalados | **Nube con fallback local** | `gemini-3.5-flash-lite` (`v1/interactions`) | Escala a `gemini-3.5-flash`; fallback `determinista+rag` | Baja frecuencia (~12 % de notas); compactación RAG reduce **`57,0 %`** del contexto |
+| Visión de fotos | **Nube con fallback local** | `gemini-3.5-flash-lite` multimodal | Caché `sha256`; offline queda `pendiente` + heurística | El host `4 CPU / 8 GB` sin GPU no admite otro VLM en memoria |
+| Cierres y certificación | **PC de planta** (`agente`) | Reglas contractuales (`certificacion.py`) | — | Validación exacta (`100 %` en `cierres_ejemplo.json`) y emisión `HAB-AAAA-NNNN` |
+
+---
+
+## Ingeniería para producción (Módulos 5.1–5.5)
+
+- **Seguridad (5.1 · `src/sistema/seguridad/inyeccion.py`):**
+  - El modelo **no posee ninguna tool de aprobación** (`test_modelo_no_expone_ninguna_tool_de_aprobacion`: las 7 tools MCP/LangChain son estrictamente de solo lectura).
+  - Transcripciones, fragmentos RAG e historial de órdenes se envuelven en `<datos_no_confiables>` escapando cierres embebidos y sanitizando directivas de inyección (`detectar_inyeccion`) sin perder la observación física real.
+  - En `RouterModelos`, cualquier sugerencia de repuestos desde la nube se descarta (`repuestos_sugeridos=[]`), las tareas y citas se validan contra catálogo y evidencia RAG, y `ataque` deriva al planificador HITL sin cargar `TX-VAL-KIT`. Verificado con `tests/unit/test_seguridad_inyeccion.py`.
+- **Confiabilidad (5.2 · `src/sistema/integraciones/resiliencia.py`, `enlace.py`, `sincronizacion.py`):**
+  - IDs deterministas derivados de la nota (`EV-{nota}`, `OT-EV-...`) + `orden_workflow` + `cola_sincronizacion` (FIFO idempotente) garantizan **0 duplicados** tras reintentos o cortes de energía (`sin-luz`).
+  - Backoff exponencial acotado (`2 → 4 → 6 s`) + `CircuitBreaker` thread-safe en `MonitorEnlace` y `RouterModelos`.
+  - Concurrencia verificada procesando múltiples notas simultáneas sin pérdidas ni duplicación (`tests/unit/test_confiabilidad.py`).
+- **Observabilidad (5.3 · `src/sistema/control/observabilidad.py`, `auditoria.py`):**
+  - Logs JSON estructurados por defecto (`LOG_FORMATO=json`), trazabilidad distribuida por `correlation_id` (`ContextVar`), spans de latencia (`Trazador`), métricas en memoria exportables a formato Prometheus (`RegistroMetricas`) y auditoría SQL completa en `registro_decision`.
+- **Evaluación unificada, CI y versionado (5.4 · `evaluacion/suite_evaluacion.py`, `.github/workflows/ci.yml`, `src/sistema/versionado.py`):**
+  - Prompts (`extraccion_parte`, `vision_foto`, `analisis_escalado`) con versión semántica + hash `sha256` y catálogo de versiones de modelos consultable con `python -m sistema.control.auditoria --versiones`.
+  - Suite única ejecutable localmente sobre datos reales (`ordenes.json`, `historial_verdad.json`, `cierres_ejemplo.json`, `retrieval.json`, `/api/verdad`) y en CI mediante `--reducida --umbral-minimo 0.90`.
+- **Salida a producción (5.5 · `docs/produccion.md`):**
+  - SLOs medidos explícitos, plan de despliegue con pre/post checks y plan de rollback preservando los volúmenes de PostgreSQL.
+
+---
+
+## Resultados consolidados
+
+### Suite unificada de evaluación (`evaluacion/suite_evaluacion.py` · [docs/resultados/suite_evaluacion.md](docs/resultados/suite_evaluacion.md))
+
+| Componente | Dataset oficial / alcance | Resultado medido | Latencia p50 / p95 |
+|---|---|---:|---:|
+| Partes (extr. / resp. / S1–S4 / RAG) | `tareas_tp3.json` (`36` casos) | **97,2 %** (`35/36`) | 0,47 / 6,49 ms |
+| Clasificador historial (`clasificador_historial.py`) | `ordenes.json` vs `historial_verdad.json` (`243` órdenes) | **99,6 %** (ciego **`99,2 %`**, sin código **`99,2 %`**) | 0,002 / 0,024 ms |
+| Cierres contractuales | `cierres_ejemplo.json` (`12` cierres) | **100,0 %** (`12/12`) | 0,011 / 0,037 ms |
+| Recuperación RAG (léxico filtrado) | `retrieval.json` (`71` preguntas) | MRR `0,6790` · hit@5 `85,9 %` · `Rev. C<D = 0` | 0,32 / 0,41 ms |
+| Seguridad prompt-injection | `ataque` + inyección indirecta (`3` casos) | **100,0 %** (`3/3`) | 4,23 / 6,69 ms |
+| Partes vs. `/api/verdad` (`Tupac-Flores-entrega-final`) | 7 escenarios (`86` notas, `83` con parte) | **100,0 %** fila / **100,0 %** valor (`FN=0`, `FP=0`) | Alerta `4,02 s` p50 |
+| Suite reducida CI (`--reducida --umbral-minimo 0.90`) | `52` casos autocontenidos en repo | **98,1 %** (`APRUEBA`) | 0,01–2,48 ms |
+
+### Mediciones de infraestructura y corrector oficial
+
+- **Hardware 4 CPU / 8 GB (`evaluacion/medicion_local.py`):** RAM total **4.206,2 MiB (4,11 GiB)** (`llm` 2.422,8 · `asr` 896,4 · `emb` 737,2 · `agente` 82,1 · `db` 67,7 MiB); `qwen3.5:2b-q4_K_M` **0,89 tok/s** generación / **36,85 tok/s** prompt; nota `asr` `completa` **4.213,3 ms** p50; arranque tras corte de luz **11,1 s**. Detalle: [docs/resultados/ejecucion_local_tp3.md](docs/resultados/ejecucion_local_tp3.md) y [docs/resultados/matriz_capacidades.md](docs/resultados/matriz_capacidades.md).
+- **Presupuesto proyectado (1.000 notas, 120 órdenes, 40 % con foto):** **`$0,0901 USD`** en arquitectura híbrida (`$0,0000` degradado offline; `$0,4416 USD` todo-nube).
+- **Corrida oficial completa Entrega Final (7 escenarios con `corregir.py`, incluyendo `libre` 48 h):**
+  **`96,1 / 100 · APRUEBA`** (`89,34 / 93,0` puntos activos; **0 faltas eliminatorias**; `A1=100%`, `A2=78%`, `A3=82%`, `A4a=100%`, `A4b=100%`, `B1=100%`, `B2=100%`, `D1=100%`, `D2=100%`, `E1=100%`, `E2=100%`, `E3=100%`, `F1=100%`, `F2=100%`, `F3=100%`, `G1=100%`; `G2` y `G3` figuran `inactivo` en `rubrica.yaml`).
+  - Historial de entregas previas: TP1 `88,8 / 100`, TP2 (5 escenarios) `93,9 / 100`, TP3 (3 escenarios) `95,5 / 100`.
+
+---
+
+## Limitaciones conocidas
+
+1. **Dependencia provisional de contrato:** `planta-contrato` en `pyproject.toml` apunta a un commit fijado de `NovitSoftware/academia2026-tp` porque la URL original de `docs/contrato.md` devolvía 404 (si Novit cambia commit o paquete, se actualiza una sola línea).
+2. **Variabilidad no determinista de Piper (ASR):** el simulador genera audios distintos entre ejecuciones incluso con la misma semilla; pequeñas variaciones fonéticas pueden requerir confirmación en tablet en notas deformadas (p. ej. `"frito A"`).
+3. **Puerta interna D18 vs. rúbrica de seguridad:** bajo saturación extrema del carril `asr` (sin interrumpir transcripción en curso), p99 alcanzó `18,8 s` (incumple la meta interna de `15 s` aceptada el `09/11`), cumpliendo holgadamente el requisito de la rúbrica (`< 30 s`, nominal `4–5 s`).
+4. **LLM de respaldo local (`qwen3.5:2b-q4_K_M`):** en `0,75 CPU` acierta `~53 %` del valor exacto en notas deformadas y demora ~`28 s` p50; por diseño solo sugiere borradores filtrados por catálogo y **nunca** confirma partes ni decide aprobaciones.
+5. **Visión offline sin nube ni GPU:** al operar sin enlace ni GPU local, las fotos no pasan por un VLM pesado; el sistema conserva la imagen con `sha256`, aplica heurística estructural sobre hallazgos/texto y marca revisión humana pendiente.
+
+---
 
 ## Documentos
 
-- [docs/spec-parte.md](docs/spec-parte.md): flujo del parte (spec).
-- [docs/rag.md](docs/rag.md): qué se consulta por RAG y qué por API o SQL, medición del recuperador.
-- [docs/memoria.md](docs/memoria.md): qué se recuerda y por cuánto tiempo.
-- [docs/context-builder.md](docs/context-builder.md): armado de contexto por consumidor y fuentes.
-- [docs/resultados/linea_base.md](docs/resultados/linea_base.md): corridas del corrector y latencia de la alerta.
-- [docs/resultados/matriz_capacidades.md](docs/resultados/matriz_capacidades.md): matriz de capacidades (7 tareas) y costos TP3.
+- [docs/produccion.md](docs/produccion.md): SLOs, plan de despliegue y plan de rollback.
+- [docs/resultados/suite_evaluacion.md](docs/resultados/suite_evaluacion.md): resultado de la suite unificada sobre datasets reales.
+- [docs/resultados/matriz_capacidades.md](docs/resultados/matriz_capacidades.md): matriz de capacidades (7 tareas) y presupuesto TP3.
 - [docs/resultados/ejecucion_local_tp3.md](docs/resultados/ejecucion_local_tp3.md): mediciones reales en 4 CPU / 8 GB sin GPU.
+- [docs/spec-parte.md](docs/spec-parte.md) · [docs/rag.md](docs/rag.md) · [docs/memoria.md](docs/memoria.md) · [docs/context-builder.md](docs/context-builder.md) · [docs/resultados/linea_base.md](docs/resultados/linea_base.md).

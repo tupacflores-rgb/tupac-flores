@@ -176,8 +176,23 @@ def ejecutar_cli(argv: list[str] | None = None, base=None) -> str:
     parser.add_argument("--tarea", help="Filtra por tipo de tarea")
     parser.add_argument("--ultimas", type=int, default=50, help="Límite de filas a devolver")
     parser.add_argument("--resumen-costos", action="store_true", help="Muestra resumen agregado de costos")
+    parser.add_argument("--versiones", action="store_true", help="Muestra versiones de prompts y modelos")
     parser.add_argument("--json", action="store_true", dest="en_json", help="Salida JSON")
     args = parser.parse_args(argv)
+
+    if args.versiones:
+        from ..versionado import resumen_versiones
+
+        versiones = resumen_versiones()
+        if args.en_json:
+            return json.dumps(versiones, ensure_ascii=False, indent=2)
+        lineas = ["Prompts versionados:"]
+        for p in versiones["prompts"].values():  # type: ignore[union-attr]
+            lineas.append(f"  - {p['nombre']} v{p['version']} (sha256:{p['sha256']})")
+        lineas.append("Modelos configurados:")
+        for m in versiones["modelos"].values():  # type: ignore[union-attr]
+            lineas.append(f"  - [{m['tarea']}] {m['modelo']} ({m['version']})")
+        return "\n".join(lineas)
 
     if base is None:
         from ..config import Config
