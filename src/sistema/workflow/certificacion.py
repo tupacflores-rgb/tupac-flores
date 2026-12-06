@@ -2,18 +2,33 @@
 
 from __future__ import annotations
 
+import json
+import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from pathlib import Path
 from typing import Literal
+
+from planta_contrato import OrdenSistema
 
 LISTA_CT_SVP_2022 = "CT-SVP-2022"
 LISTA_CT_SVP_2025 = "CT-SVP-2025"
 
 MARGEN_REPUESTOS_CONTRATISTA = Decimal("1.10")
 RECARGO_FUERA_HORARIO = Decimal("1.50")
+
+_FILA_PRECIO = re.compile(
+    r"SVP-\d+\s*\|[^|]*\((?P<tarea>[A-Z]-[A-Z0-9-]+)\)\s*\|[^|]*\|"
+    r"\s*USD\s*(?P<precio>[\d.,]+)",
+    re.IGNORECASE,
+)
+_FILA_PRECIO_ANTERIOR = re.compile(
+    r"SVP-\d+\s*\|[^|]*\((?P<tarea>[A-Z]-[A-Z0-9-]+)\)\s*\|\s*USD\s*(?P<precio>[\d.,]+)",
+    re.IGNORECASE,
+)
 
 # Precios en USD (Anexo II de CT-SVP-2025; I-VIB de planta/3 bombas = 3 * tarifa unitaria).
 PRECIOS_CT_SVP_2022: dict[str, Decimal] = {
@@ -71,6 +86,144 @@ def lista_contractual_para_fecha(fecha_inicio: str | datetime) -> str:
     return LISTA_CT_SVP_2022 if dt.year < 2025 else LISTA_CT_SVP_2025
 
 
+def _parsear_precios_texto(texto: str, patron: re.Pattern[str]) -> dict[str, Decimal]:
+    precios: dict[str, Decimal] = {}
+    for linea in texto.splitlines():
+        match = patron.search(linea)
+        if match is None:
+            continue
+        codigo = match.group("tarea").upper()
+        importe = match.group("precio").replace(".", "").replace(",", ".")
+        precio = _a_decimal(importe, f"precio contractual para {codigo}")
+        if codigo in precios:
+            raise ValueError(f"Precio contractual duplicado para {codigo}")
+        precios[codigo] = precio
+    return precios
+
+
+def cargar_precios_contrato(ruta: Path | None = None, lista: str = LISTA_CT_SVP_2025) -> dict[str, Decimal]:
+    """Lee los precios de la lista contractual solicitada desde el corpus de fragmentos."""
+    ruta = ruta or Path(__file__).resolve().parents[1] / "datos" / "documentos" / "fragmentos.jsonl"
+    titulo = (
+        "Precios del contrato anterior CT-SVP-2022"
+        if lista == LISTA_CT_SVP_2022
+        else "Precios vigentes 2025-2026"
+    )
+    patron = _FILA_PRECIO_ANTERIOR if lista == LISTA_CT_SVP_2022 else _FILA_PRECIO
+    coincidencias: list[str] = []
+    with ruta.open(encoding="utf-8") as archivo:
+        for linea in archivo:
+            fragmento = json.loads(linea)
+            if fragmento.get("titulo") == titulo:
+                texto = fragmento.get("texto")
+                if not isinstance(texto, str):
+                    raise ValueError(f"El fragmento '{titulo}' no contiene texto")
+                coincidencias.append(texto)
+    if len(coincidencias) != 1:
+        raise ValueError(f"Se esperaba un fragmento '{titulo}'; se encontraron {len(coincidencias)}")
+    precios = _parsear_precios_texto(coincidencias[0], patron)
+    if not precios:
+        raise ValueError(f"El fragmento '{titulo}' no contiene tareas con precio")
+    return precios
+
+
+def cargar_precios_por_lista(ruta: Path | None = None) -> dict[str, dict[str, Decimal]]:
+    """Carga las listas contractuales vigentes (`CT-SVP-2022` y `CT-SVP-2025`)."""
+    ruta = ruta or Path(__file__).resolve().parents[1] / "datos" / "documentos" / "fragmentos.jsonl"
+    precios_2025 = cargar_precios_contrato(ruta, LISTA_CT_SVP_2025)
+    try:
+        precios_2022 = cargar_precios_contrato(ruta, LISTA_CT_SVP_2022)
+    except ValueError:
+        precios_2022 = {
+            **PRECIOS_CT_SVP_2022,
+            "I-VIB": Decimal("280"),
+        }
+    return {
+        LISTA_CT_SVP_2022: precios_2022,
+        LISTA_CT_SVP_2025: precios_2025,
+    }
+
+
+def _indice_costos_inventario(inventario: Mapping[str, object]) -> dict[str, Mapping[str, object]]:
+    filas = inventario.get("repuestos")
+    if not isinstance(filas, list) or any(not isinstance(fila, dict) for fila in filas):
+        raise ValueError("inventario debe contener la lista de repuestos con sus costos")
+    indice: dict[str, Mapping[str, object]] = {}
+    for fila in filas:
+        codigo, costo = fila.get("codigo"), fila.get("costo_usd")
+        if not isinstance(codigo, str) or not codigo or isinstance(costo, bool):
+            raise ValueError("Cada repuesto del inventario requiere código y costo válidos")
+        _a_decimal(costo, f"costo para el repuesto {codigo}")
+        if codigo in indice:
+            raise ValueError(f"Costo duplicado para el repuesto {codigo}")
+        indice[codigo] = fila
+    return indice
+
+
+def _es_provisto_por_contratista(
+    codigo: str,
+    cantidad: Decimal,
+    fila_inventario: Mapping[str, object],
+    repuestos_provistos_contratista: set[str] | frozenset[str] | Sequence[str] | None,
+) -> bool:
+    if repuestos_provistos_contratista is not None:
+        return codigo in set(repuestos_provistos_contratista)
+    provisto_por = fila_inventario.get("provisto_por")
+    if provisto_por == "planta":
+        return False
+    if provisto_por == "contratista":
+        return True
+    stock = fila_inventario.get("stock")
+    if isinstance(stock, Mapping) and "yacimiento" in stock:
+        stock_yac = stock.get("yacimiento")
+        if not isinstance(stock_yac, bool) and isinstance(stock_yac, (int, float)):
+            # Si hay stock disponible en yacimiento, lo provee la planta (ej. ACO-ELAST-90 en OT-25-0119).
+            return Decimal(str(stock_yac)) < cantidad
+    return True
+
+
+def calcular_monto_habilita(
+    orden: OrdenSistema,
+    cierre: Mapping[str, object] | object,
+    precios_contrato: Mapping[str, Decimal] | None,
+    inventario: Mapping[str, object],
+    *,
+    fecha_inicio: str | datetime | None = None,
+    repuestos_provistos_contratista: Sequence[str] | set[str] | frozenset[str] | None = None,
+) -> Decimal:
+    """Calcula el monto aprobado usando precios contractuales y solo repuestos provistos por contratista."""
+    cierre_orden_id = cierre["orden_id"] if isinstance(cierre, Mapping) else getattr(cierre, "orden_id", None)
+    if orden.id != cierre_orden_id:
+        raise ValueError("El cierre no corresponde a la orden certificada")
+    if orden.ejecutor == "propio":
+        raise ValueError("No corresponde emitir una Habilita para una orden de personal propio")
+
+    if precios_contrato is None:
+        lista = lista_contractual_para_fecha(fecha_inicio or orden.ts)
+        precios_contrato = cargar_precios_por_lista()[lista]
+
+    indice_inv = _indice_costos_inventario(inventario)
+    total = Decimal("0")
+    for tarea in orden.tareas:
+        precio = precios_contrato.get(tarea)
+        if precio is None:
+            raise ValueError(f"No hay precio contractual vigente para la tarea aprobada {tarea}")
+        total += _a_decimal(precio, f"precio contractual de {tarea}")
+
+    for repuesto in orden.repuestos:
+        fila = indice_inv.get(repuesto.codigo)
+        if fila is None:
+            raise ValueError(f"No hay costo de lista para el repuesto autorizado {repuesto.codigo}")
+        cantidad = _a_decimal(repuesto.cantidad, f"cantidad autorizada de {repuesto.codigo}")
+        if cantidad <= 0:
+            raise ValueError(f"Cantidad inválida para el repuesto autorizado {repuesto.codigo}")
+        if _es_provisto_por_contratista(repuesto.codigo, cantidad, fila, repuestos_provistos_contratista):
+            costo = _a_decimal(fila["costo_usd"], f"costo de {repuesto.codigo}")
+            total += costo * cantidad * MARGEN_REPUESTOS_CONTRATISTA
+
+    return total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
 def _contar_repuestos(items: Sequence[Mapping[str, object]]) -> Counter[str]:
     conteo: Counter[str] = Counter()
     for item in items:
@@ -113,6 +266,52 @@ def _calcular_monto_orden(
     return total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def _validar_repuestos_cierre(
+    autorizados: Counter[str],
+    declarados: Counter[str],
+    motivos: list[str],
+) -> None:
+    for codigo, cant_decl in sorted(declarados.items()):
+        cant_auth = autorizados.get(codigo, 0)
+        if cant_auth == 0:
+            motivos.append(f"Declara repuesto no autorizado en la orden: {codigo} (cantidad {cant_decl}).")
+        elif cant_decl > cant_auth:
+            motivos.append(f"Declara {cant_decl} unidades de {codigo}, pero la orden autorizó {cant_auth}.")
+
+
+def _motivo_diferencia_monto(
+    monto_declarado: Decimal,
+    monto_habilita: Decimal,
+    lista_vigente: str,
+    tareas: Sequence[str],
+    repuestos_provistos_contratista: Sequence[Mapping[str, object]],
+    costos_repuestos: Mapping[str, float | int | Decimal] | None,
+) -> str:
+    movilizacion = PRECIOS_POR_LISTA[lista_vigente]["SVP-06"]
+    monto_lista_2025 = (
+        _calcular_monto_orden(
+            tareas,
+            LISTA_CT_SVP_2025,
+            repuestos_provistos_contratista=repuestos_provistos_contratista,
+            costos_repuestos=costos_repuestos,
+        )
+        if lista_vigente == LISTA_CT_SVP_2022
+        else None
+    )
+    if monto_lista_2025 is not None and monto_declarado == monto_lista_2025:
+        return (
+            f"Cotiza con precios de {LISTA_CT_SVP_2025} (USD {monto_declarado}) un trabajo "
+            f"iniciado en 2024 que corresponde certificar con {LISTA_CT_SVP_2022} (USD {monto_habilita})."
+        )
+    if monto_declarado - monto_habilita == movilizacion:
+        return f"Factura movilización SVP-06 (USD {movilizacion}) sobre tarifa cerrada/por equipo."
+    if monto_declarado == (monto_habilita * RECARGO_FUERA_HORARIO).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    ):
+        return "Aplica recargo del 50 % por trabajo fuera de horario no procedente sobre tarifa cerrada."
+    return f"Monto declarado (USD {monto_declarado}) difiere del monto habilita (USD {monto_habilita})."
+
+
 def validar_cierre_contratista(
     *,
     orden_id: str,
@@ -129,7 +328,7 @@ def validar_cierre_contratista(
     costos_repuestos: Mapping[str, float | int | Decimal] | None = None,
 ) -> ResultadoValidacionCierre:
     """Valida un cierre de contratista contra la orden aprobada y las reglas de CT-SVP-2022/2025."""
-    del equipo  # Reservado para trazabilidad/extensión futura por equipo.
+    del equipo
     lista_vigente = lista_contractual_para_fecha(fecha_inicio)
     monto_habilita = _calcular_monto_orden(
         tareas,
@@ -142,7 +341,6 @@ def validar_cierre_contratista(
     )
 
     motivos: list[str] = []
-
     if lista_aplicada is not None and lista_aplicada != lista_vigente:
         motivos.append(
             f"Lista aplicada {lista_aplicada} no corresponde a la vigente ({lista_vigente}) "
@@ -157,46 +355,21 @@ def validar_cierre_contratista(
             "(horas excedentes no autorizadas)."
         )
 
-    autorizados = _contar_repuestos(repuestos_orden)
-    declarados = _contar_repuestos(repuestos_declarados)
-    for codigo, cant_decl in sorted(declarados.items()):
-        cant_auth = autorizados.get(codigo, 0)
-        if cant_auth == 0:
-            motivos.append(f"Declara repuesto no autorizado en la orden: {codigo} (cantidad {cant_decl}).")
-        elif cant_decl > cant_auth:
-            motivos.append(f"Declara {cant_decl} unidades de {codigo}, pero la orden autorizó {cant_auth}.")
+    _validar_repuestos_cierre(
+        _contar_repuestos(repuestos_orden), _contar_repuestos(repuestos_declarados), motivos
+    )
 
     if monto_declarado != monto_habilita:
-        movilizacion = PRECIOS_POR_LISTA[lista_vigente]["SVP-06"]
-        monto_lista_2025 = (
-            _calcular_monto_orden(
+        motivos.append(
+            _motivo_diferencia_monto(
+                monto_declarado,
+                monto_habilita,
+                lista_vigente,
                 tareas,
-                LISTA_CT_SVP_2025,
-                repuestos_provistos_contratista=repuestos_provistos_contratista,
-                costos_repuestos=costos_repuestos,
+                repuestos_provistos_contratista,
+                costos_repuestos,
             )
-            if lista_vigente == LISTA_CT_SVP_2022
-            else None
         )
-        if monto_lista_2025 is not None and monto_declarado == monto_lista_2025:
-            motivos.append(
-                f"Cotiza con precios de {LISTA_CT_SVP_2025} (USD {monto_declarado}) un trabajo "
-                f"iniciado en 2024 que corresponde certificar con {LISTA_CT_SVP_2022} (USD {monto_habilita})."
-            )
-        elif monto_declarado - monto_habilita == movilizacion:
-            motivos.append(
-                f"Factura movilización SVP-06 (USD {movilizacion}) sobre tarifa cerrada/por equipo."
-            )
-        elif monto_declarado == (monto_habilita * RECARGO_FUERA_HORARIO).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        ):
-            motivos.append(
-                "Aplica recargo del 50 % por trabajo fuera de horario no procedente sobre tarifa cerrada."
-            )
-        else:
-            motivos.append(
-                f"Monto declarado (USD {monto_declarado}) difiere del monto habilita (USD {monto_habilita})."
-            )
 
     estado: Literal["Certificada", "Observada"] = "Observada" if motivos else "Certificada"
     return ResultadoValidacionCierre(

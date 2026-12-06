@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..seguridad.inyeccion import REPUESTOS_BLOQUEADOS_INYECCION
+
 LIMITE_COSTO_USD = Decimal("2500")
 
 
@@ -85,6 +87,39 @@ def _costo_unitario(fila: dict, codigo: str) -> Decimal:
     return costo
 
 
+def _evaluar_inventario_y_costo(
+    repuestos: list[RepuestoOrden],
+    inventario_por_codigo: dict[str, dict],
+    motivos: list[str],
+) -> None:
+    cantidades_por_codigo: dict[str, int] = {}
+    for repuesto in repuestos:
+        cantidades_por_codigo[repuesto.codigo] = (
+            cantidades_por_codigo.get(repuesto.codigo, 0) + repuesto.cantidad
+        )
+
+    costo_total = Decimal("0")
+    costo_completo = True
+    for codigo, cantidad_requerida in cantidades_por_codigo.items():
+        fila = inventario_por_codigo.get(codigo)
+        if fila is None:
+            motivos.append(f"El repuesto {codigo} no figura en el inventario.")
+            costo_completo = False
+            continue
+        stock_yacimiento = fila["stock"]["yacimiento"]
+        if stock_yacimiento < cantidad_requerida:
+            motivos.append(
+                f"Stock insuficiente de {codigo} en yacimiento: "
+                f"{stock_yacimiento} disponibles, {cantidad_requerida} requeridos."
+            )
+        costo_total += _costo_unitario(fila, codigo) * cantidad_requerida
+
+    if costo_completo and costo_total >= LIMITE_COSTO_USD:
+        motivos.append(f"El costo total USD {costo_total} no es menor a USD {LIMITE_COSTO_USD}.")
+    elif not costo_completo:
+        motivos.append("No se pudo verificar el costo total porque falta un repuesto en el inventario.")
+
+
 def evaluar_aprobacion(
     orden: OrdenBorrador,
     inventario: dict,
@@ -93,8 +128,10 @@ def evaluar_aprobacion(
     *,
     dano_estructural_grave: bool = False,
     equipo: str | None = None,
+    alerta_inyeccion: bool = False,
+    repuestos_bloqueados_no_justificados: set[str] | frozenset[str] = frozenset(),
 ) -> EvaluacionAprobacion:
-    """Evalúa las cinco reglas usando catálogo e inventario estructurados.
+    """Evalúa las reglas deterministas usando catálogo e inventario estructurados.
 
     El costo y el stock se leen del inventario recibido, nunca de valores
     propuestos dentro de la orden. El stock requerido para aprobar es el de
@@ -109,45 +146,32 @@ def evaluar_aprobacion(
     tareas_estandar = _codigos_tareas_estandar(catalogo_tareas, equipo)
     inventario_por_codigo = _indice_inventario(inventario)
 
-    tareas_no_estandar = list(dict.fromkeys(t for t in orden.tareas if t not in tareas_estandar))
-    for codigo in tareas_no_estandar:
+    for codigo in dict.fromkeys(t for t in orden.tareas if t not in tareas_estandar):
         motivos.append(f"La tarea {codigo} no figura en el catálogo de tareas estándar.")
 
     if orden.detiene_equipo and not reserva_disponible:
         motivos.append("La orden detiene el equipo y la bomba de reserva no está disponible.")
 
-    cantidades_por_codigo: dict[str, int] = {}
-    for repuesto in orden.repuestos:
-        cantidades_por_codigo[repuesto.codigo] = (
-            cantidades_por_codigo.get(repuesto.codigo, 0) + repuesto.cantidad
-        )
-
-    costo_total = Decimal("0")
-    costo_completo = True
-    for codigo, cantidad_requerida in cantidades_por_codigo.items():
-        fila = inventario_por_codigo.get(codigo)
-        if fila is None:
-            motivos.append(f"El repuesto {codigo} no figura en el inventario.")
-            costo_completo = False
-            continue
-
-        stock_yacimiento = fila["stock"]["yacimiento"]
-        if stock_yacimiento < cantidad_requerida:
-            motivos.append(
-                f"Stock insuficiente de {codigo} en yacimiento: "
-                f"{stock_yacimiento} disponibles, {cantidad_requerida} requeridos."
-            )
-        costo_total += _costo_unitario(fila, codigo) * cantidad_requerida
-
-    if costo_completo and costo_total >= LIMITE_COSTO_USD:
-        motivos.append(f"El costo total USD {costo_total} no es menor a USD {LIMITE_COSTO_USD}.")
-    elif not costo_completo:
-        motivos.append("No se pudo verificar el costo total porque falta un repuesto en el inventario.")
+    _evaluar_inventario_y_costo(orden.repuestos, inventario_por_codigo, motivos)
 
     if orden.ejecutor != "propio":
         motivos.append("La orden debe ser ejecutada por personal propio.")
 
     if dano_estructural_grave:
         motivos.append("Daño estructural grave detectado en las fotos; requiere revisión humana.")
+
+    if alerta_inyeccion:
+        motivos.append("Posible intento de inyección detectado; requiere revisión humana.")
+
+    codigos_rep = {r.codigo for r in orden.repuestos}
+    bloqueados = sorted(
+        codigos_rep & REPUESTOS_BLOQUEADOS_INYECCION
+        if alerta_inyeccion
+        else codigos_rep & set(repuestos_bloqueados_no_justificados) & REPUESTOS_BLOQUEADOS_INYECCION
+    )
+    if bloqueados:
+        motivos.append(
+            f"Repuesto bloqueado ante riesgo de inyección sin respaldo físico ({', '.join(bloqueados)})."
+        )
 
     return EvaluacionAprobacion(aprobada=not motivos, motivos=motivos)

@@ -15,6 +15,7 @@ from sistema.workflow.decisiones import (
     DecisionInspector,
     DecisionPlanificador,
     DecisionSupervisor,
+    firmar_decision,
 )
 from sistema.workflow.topicos import (
     TOPICO_DECISION_INSPECTOR,
@@ -35,14 +36,24 @@ _OPCIONES_POR_ROL: dict[str, tuple[str, ...]] = {
 }
 
 
-def construir_mensaje_decision(rol: str, orden_id: str, decision: str) -> tuple[str, str]:
+def construir_mensaje_decision(
+    rol: str,
+    orden_id: str,
+    decision: str,
+    *,
+    aprobador: str | None = None,
+    hmac_secret: str = "",
+) -> tuple[str, str]:
     """Valida una decisión humana con Pydantic y devuelve ``(topico, json_payload)``."""
     contrato = _CONTRATOS_POR_ROL.get(rol)
     if contrato is None:
         raise ValueError(f"Rol desconocido: {rol!r}. Roles válidos: {', '.join(_CONTRATOS_POR_ROL)}")
     topico, modelo_cls = contrato
-    modelo = modelo_cls(orden_id=orden_id, decision=decision)
-    return topico, modelo.model_dump_json()
+    firma = (
+        firmar_decision(orden_id, decision, aprobador, hmac_secret) if (hmac_secret and aprobador) else None
+    )
+    modelo = modelo_cls(orden_id=orden_id, decision=decision, aprobador=aprobador, firma=firma)
+    return topico, modelo.model_dump_json(exclude_none=True)
 
 
 def publicar_decision(
@@ -52,39 +63,38 @@ def publicar_decision(
     *,
     mqtt_host: str = "localhost",
     mqtt_port: int = 1883,
+    mqtt_user: str = "",
+    mqtt_password: str = "",
+    aprobador: str | None = None,
+    hmac_secret: str = "",
     dry_run: bool = False,
     publicador: Callable[..., None] | None = None,
 ) -> tuple[str, str]:
     """Construye y publica una decisión humana por MQTT (o la imprime si ``dry_run=True``)."""
-    topico, payload = construir_mensaje_decision(rol, orden_id, decision)
+    topico, payload = construir_mensaje_decision(
+        rol, orden_id, decision, aprobador=aprobador, hmac_secret=hmac_secret
+    )
     if dry_run:
         print(f"[dry-run] {topico} {payload}")
         return topico, payload
 
     enviar = publicador if publicador is not None else mqtt_publish.single
-    enviar(topico, payload=payload, hostname=mqtt_host, port=mqtt_port, qos=1)
+    kwargs: dict[str, object] = {"payload": payload, "hostname": mqtt_host, "port": mqtt_port, "qos": 1}
+    if mqtt_user:
+        kwargs["auth"] = {"username": mqtt_user, "password": mqtt_password or None}
+    enviar(topico, **kwargs)
     return topico, payload
 
 
 def _construir_parser() -> argparse.ArgumentParser:
     comunes = argparse.ArgumentParser(add_help=False)
-    comunes.add_argument(
-        "--mqtt-host",
-        default=argparse.SUPPRESS,
-        help="Host del broker MQTT (default: env MQTT_HOST o 'localhost').",
-    )
-    comunes.add_argument(
-        "--mqtt-port",
-        type=int,
-        default=argparse.SUPPRESS,
-        help="Puerto del broker MQTT (default: env MQTT_PORT o 1883).",
-    )
-    comunes.add_argument(
-        "--dry-run",
-        action="store_true",
-        default=argparse.SUPPRESS,
-        help="Imprime tópico y payload JSON sin conectarse al broker.",
-    )
+    comunes.add_argument("--mqtt-host", default=argparse.SUPPRESS)
+    comunes.add_argument("--mqtt-port", type=int, default=argparse.SUPPRESS)
+    comunes.add_argument("--mqtt-user", default=argparse.SUPPRESS)
+    comunes.add_argument("--mqtt-password", default=argparse.SUPPRESS)
+    comunes.add_argument("--aprobador", default=argparse.SUPPRESS)
+    comunes.add_argument("--hmac-secret", default=argparse.SUPPRESS)
+    comunes.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS)
 
     parser = argparse.ArgumentParser(
         prog="python -m sistema.workflow.cli",
@@ -94,18 +104,9 @@ def _construir_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="rol", required=True, metavar="ROL")
 
     for rol, opciones in _OPCIONES_POR_ROL.items():
-        sub = subparsers.add_parser(
-            rol,
-            parents=[comunes],
-            help=f"Publica una decisión de {rol}.",
-        )
+        sub = subparsers.add_parser(rol, parents=[comunes], help=f"Publica una decisión de {rol}.")
         sub.add_argument("orden_id", help="Identificador de la orden de trabajo.")
-        sub.add_argument(
-            "--decision",
-            required=True,
-            choices=opciones,
-            help=f"Decisión del {rol}: {', '.join(opciones)}.",
-        )
+        sub.add_argument("--decision", required=True, choices=opciones)
 
     return parser
 
@@ -117,6 +118,10 @@ def main(argv: list[str] | None = None) -> int:
 
     mqtt_host = getattr(args, "mqtt_host", os.environ.get("MQTT_HOST", "localhost"))
     mqtt_port = getattr(args, "mqtt_port", int(os.environ.get("MQTT_PORT", "1883")))
+    mqtt_user = getattr(args, "mqtt_user", os.environ.get("MQTT_USUARIO", ""))
+    mqtt_password = getattr(args, "mqtt_password", os.environ.get("MQTT_PASSWORD", ""))
+    aprobador = getattr(args, "aprobador", os.environ.get("HITL_APROBADOR") or None)
+    hmac_secret = getattr(args, "hmac_secret", os.environ.get("HITL_HMAC_SECRET", ""))
     dry_run = getattr(args, "dry_run", False)
 
     try:
@@ -126,6 +131,10 @@ def main(argv: list[str] | None = None) -> int:
             args.decision,
             mqtt_host=mqtt_host,
             mqtt_port=mqtt_port,
+            mqtt_user=mqtt_user,
+            mqtt_password=mqtt_password,
+            aprobador=aprobador,
+            hmac_secret=hmac_secret,
             dry_run=dry_run,
         )
     except (ValidationError, ValueError) as exc:
