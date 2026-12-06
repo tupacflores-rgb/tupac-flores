@@ -146,3 +146,5 @@ def test_compose_prod_override_es_yaml_valido():
     prod = yaml.safe_load((RAIZ / "docker" / "compose.prod.yml").read_text(encoding="utf-8"))
     assert "services" in prod and "agente" in prod["services"]
     assert "no-new-privileges:true" in prod["services"]["agente"].get("security_opt", [])
+    assert "POSTGRES_SSLMODE:-prefer" in prod["services"]["agente"]["environment"]["DATABASE_URL"]
+    assert "POSTGRES_SSLMODE:-prefer" in prod["services"]["emb"]["environment"]["DATABASE_URL"]
