@@ -127,6 +127,8 @@ class RegistroMetricas:
         self._contadores: dict[str, int] = {}
         self._gauges: dict[str, float] = {}
         self._latencias: dict[str, deque[float]] = {}
+        self._latencia_count: dict[str, int] = {}
+        self._latencia_sum_ms: dict[str, float] = {}
         self._max_muestras = max(10, max_muestras_latencia)
 
     def incrementar(self, nombre: str, valor: int = 1) -> int:
@@ -140,9 +142,12 @@ class RegistroMetricas:
             self._gauges[nombre] = float(valor)
 
     def observar_ms(self, nombre: str, ms: float) -> None:
+        valor = max(0.0, float(ms))
         with self._lock:
             cola = self._latencias.setdefault(nombre, deque(maxlen=self._max_muestras))
-            cola.append(max(0.0, float(ms)))
+            cola.append(valor)
+            self._latencia_count[nombre] = self._latencia_count.get(nombre, 0) + 1
+            self._latencia_sum_ms[nombre] = self._latencia_sum_ms.get(nombre, 0.0) + valor
 
     def snapshot(self) -> dict[str, object]:
         with self._lock:
@@ -153,7 +158,8 @@ class RegistroMetricas:
                     continue
                 idx95 = min(len(xs) - 1, max(0, round(0.95 * len(xs)) - 1))
                 lat_resumen[nombre] = {
-                    "count": len(xs),
+                    "count": self._latencia_count.get(nombre, len(xs)),
+                    "sum_ms": round(self._latencia_sum_ms.get(nombre, sum(xs)), 2),
                     "p50_ms": round(statistics.median(xs), 2),
                     "p95_ms": round(xs[idx95], 2),
                     "max_ms": round(xs[-1], 2),
@@ -180,6 +186,8 @@ class RegistroMetricas:
             lineas.append(f"# TYPE sistema_{k}_ms summary")
             lineas.append(f'sistema_{k}_ms{{quantile="0.5"}} {stats["p50_ms"]}')
             lineas.append(f'sistema_{k}_ms{{quantile="0.95"}} {stats["p95_ms"]}')
+            lineas.append(f"sistema_{k}_ms_sum {stats['sum_ms']}")
+            lineas.append(f"sistema_{k}_ms_count {int(stats['count'])}")
         return "\n".join(lineas) + ("\n" if lineas else "")
 
 
