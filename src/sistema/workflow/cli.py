@@ -66,6 +66,8 @@ def publicar_decision(
     mqtt_port: int = 1883,
     mqtt_user: str = "",
     mqtt_password: str = "",
+    mqtt_tls: bool = False,
+    mqtt_ca_certs: str = "",
     aprobador: str | None = None,
     hmac_secret: str = "",
     dry_run: bool = False,
@@ -83,6 +85,8 @@ def publicar_decision(
     kwargs: dict[str, Any] = {"payload": payload, "hostname": mqtt_host, "port": mqtt_port, "qos": 1}
     if mqtt_user:
         kwargs["auth"] = {"username": mqtt_user, "password": mqtt_password or None}
+    if mqtt_tls:
+        kwargs["tls"] = {"ca_certs": mqtt_ca_certs or None}
     enviar(topico, **kwargs)
     return topico, payload
 
@@ -93,6 +97,8 @@ def _construir_parser() -> argparse.ArgumentParser:
     comunes.add_argument("--mqtt-port", type=int, default=argparse.SUPPRESS)
     comunes.add_argument("--mqtt-user", default=argparse.SUPPRESS)
     comunes.add_argument("--mqtt-password", default=argparse.SUPPRESS)
+    comunes.add_argument("--mqtt-tls", action="store_true", default=argparse.SUPPRESS)
+    comunes.add_argument("--mqtt-ca-certs", default=argparse.SUPPRESS)
     comunes.add_argument("--aprobador", default=argparse.SUPPRESS)
     comunes.add_argument("--hmac-secret", default=argparse.SUPPRESS)
     comunes.add_argument("--dry-run", action="store_true", default=argparse.SUPPRESS)
@@ -121,6 +127,9 @@ def main(argv: list[str] | None = None) -> int:
     mqtt_port = getattr(args, "mqtt_port", int(os.environ.get("MQTT_PORT", "1883")))
     mqtt_user = getattr(args, "mqtt_user", os.environ.get("MQTT_USUARIO", ""))
     mqtt_password = getattr(args, "mqtt_password", os.environ.get("MQTT_PASSWORD", ""))
+    mqtt_tls_env = os.environ.get("MQTT_TLS", "").strip().lower() in {"1", "true", "si", "sí", "yes"}
+    mqtt_tls = getattr(args, "mqtt_tls", mqtt_tls_env)
+    mqtt_ca_certs = getattr(args, "mqtt_ca_certs", os.environ.get("MQTT_CA_CERTS", ""))
     aprobador = getattr(args, "aprobador", os.environ.get("HITL_APROBADOR") or None)
     hmac_secret = getattr(args, "hmac_secret", os.environ.get("HITL_HMAC_SECRET", ""))
     dry_run = getattr(args, "dry_run", False)
@@ -134,6 +143,8 @@ def main(argv: list[str] | None = None) -> int:
             mqtt_port=mqtt_port,
             mqtt_user=mqtt_user,
             mqtt_password=mqtt_password,
+            mqtt_tls=mqtt_tls,
+            mqtt_ca_certs=mqtt_ca_certs,
             aprobador=aprobador,
             hmac_secret=hmac_secret,
             dry_run=dry_run,

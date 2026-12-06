@@ -62,6 +62,8 @@ class ClienteMqtt:
         )
         if config.mqtt_usuario:
             self._cliente.username_pw_set(config.mqtt_usuario, config.mqtt_password or None)
+        if config.mqtt_tls:
+            self._cliente.tls_set(ca_certs=config.mqtt_ca_certs or None)
         self._cliente.on_connect = self._al_conectar
         self._cliente.on_disconnect = self._al_desconectar
         self._cliente.on_message = self._al_recibir

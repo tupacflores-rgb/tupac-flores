@@ -38,6 +38,8 @@ class Config:
     mqtt_sesion_s: int = 600
     mqtt_usuario: str = ""
     mqtt_password: str = ""
+    mqtt_tls: bool = False
+    mqtt_ca_certs: str = ""
     max_reintentos_mqtt: int = 3
     planta_url: str = "http://sim:8100"
 
@@ -92,6 +94,7 @@ class Config:
     presupuesto_tokens: int = 4000
     timeout_nota_s: float = 120.0
     log_formato: str = "json"
+    http_host: str = "127.0.0.1"
     http_puerto: int = 8080
     hitl_hmac_secret: str = ""
 
@@ -107,6 +110,8 @@ class Config:
             mqtt_sesion_s=int(e.get("MQTT_SESION_S", d.mqtt_sesion_s)),
             mqtt_usuario=e.get("MQTT_USUARIO", d.mqtt_usuario).strip(),
             mqtt_password=e.get("MQTT_PASSWORD", d.mqtt_password),
+            mqtt_tls=_bool(e.get("MQTT_TLS"), d.mqtt_tls),
+            mqtt_ca_certs=e.get("MQTT_CA_CERTS", d.mqtt_ca_certs).strip(),
             max_reintentos_mqtt=int(e.get("MAX_REINTENTOS_MQTT", d.max_reintentos_mqtt)),
             planta_url=e.get("PLANTA_URL", d.planta_url).rstrip("/"),
             database_url=e.get("DATABASE_URL", d.database_url),
@@ -137,6 +142,7 @@ class Config:
             presupuesto_tokens=int(e.get("PRESUPUESTO_TOKENS", d.presupuesto_tokens)),
             timeout_nota_s=float(e.get("TIMEOUT_NOTA_S", d.timeout_nota_s)),
             log_formato=e.get("LOG_FORMATO", d.log_formato).strip().lower(),
+            http_host=e.get("AGENTE_HTTP_HOST", d.http_host).strip() or d.http_host,
             http_puerto=int(e.get("AGENTE_HTTP_PUERTO", d.http_puerto)),
             hitl_hmac_secret=e.get("HITL_HMAC_SECRET", d.hitl_hmac_secret).strip(),
         )

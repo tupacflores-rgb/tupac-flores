@@ -1,5 +1,8 @@
 # Matriz de capacidades (Módulos 4.1, 4.2) y costos (Módulo 4.4)
 
+> [!WARNING]
+> **Medición histórica pre-remediación (`2026-11-30`):** Las filas de nube (`gemini-3.5-flash-lite` en `vision` y `analisis`, además de `extraccion`/`respuestas`) corresponden a la corrida ejecutada **antes** de las correcciones de `evaluacion/matriz_capacidades.py` (eliminación de fuga de `titulo` en visión, retiro de etiquetas `(F02)`–`(F07)` en `tareas_tp3.json` y conteo estricto de errores de API en el denominador). Deben regenerarse con `GOOGLE_API_KEY` activo y `--fotos-dir` en una corrida en vivo.
+
 Generado: `2026-11-30T23:29:02+00:00`
 
 | Tarea | Modelo | Entorno | Casos | Acierto | Latencia p50 | Latencia p95 | Tokens in/out | Costo/llamada (USD) | RAM (MB) | Nota |

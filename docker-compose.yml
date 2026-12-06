@@ -53,6 +53,7 @@ services:
       GEMINI_MODELO_VISION: ${GEMINI_MODELO_VISION:-gemini-3.5-flash-lite}
       ENLACE_DESTINO: ${ENLACE_DESTINO:-generativelanguage.googleapis.com:443}
       HITL_HMAC_SECRET: ${HITL_HMAC_SECRET:-}
+      AGENTE_HTTP_HOST: ${AGENTE_HTTP_HOST:-0.0.0.0}
       AGENTE_HTTP_PUERTO: ${AGENTE_HTTP_PUERTO:-8080}
       LOG_FORMATO: ${LOG_FORMATO:-json}
     healthcheck:
