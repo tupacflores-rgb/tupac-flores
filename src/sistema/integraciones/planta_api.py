@@ -56,5 +56,6 @@ class PlantaApi:
                 log.warning("descarga fallida de %s (intento %d): %s", ruta, intento + 1, e)
                 if intento < reintentos:
                     time.sleep(0.2)
-        assert ultimo is not None
-        raise ultimo
+        if ultimo is not None:
+            raise ultimo
+        raise RuntimeError(f"no se pudo descargar {ruta}")

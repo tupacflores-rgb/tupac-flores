@@ -118,48 +118,48 @@ def _tanque(m: Mencion, resto: str, _catalogo: Catalogo, ext: Extraccion) -> Non
     ext.filas.append(Fila(m.tag, VARIABLE_NIVEL, n.valor, "m", obs))
 
 
+def _extraer_presion_bomba(tag: str | None, resto: str, catalogo: Catalogo, ext: Extraccion) -> None:
+    idx = resto.find(" de descarga")
+    if idx < 0:
+        return
+    tokens = resto[:idx].split()
+    unidad = UNIDADES_DE_PRESION.get(tokens[-1]) if tokens else None
+    if unidad is not None:
+        tokens = tokens[:-1]
+    n = numero_antes_de(tokens, decimal=False, basura=2)  # tolera la unidad mal transcripta: "1610 p si"
+    if n is None:
+        return
+    if unidad is None and tag is not None:
+        unidad = catalogo.unidad_manometro(tag)
+    ext.filas.append(Fila(tag, VARIABLE_PRESION_BOMBA, n.valor, unidad))
+
+
+def _extraer_temperatura_bomba(tag: str | None, resto: str, ext: Extraccion) -> None:
+    idx = resto.find(" grados")
+    if idx < 0 or "rodamiento" not in resto[:idx]:
+        return
+    n = numero_antes_de(resto[:idx].split(), decimal=False)
+    if n is not None:
+        obs = "rodamiento caliente" if n.valor > LIMITE_RODAMIENTO_CALIENTE else None
+        ext.filas.append(Fila(tag, VARIABLE_TEMPERATURA, n.valor, "degC", obs))
+
+
 def _bomba(m: Mencion, resto: str, catalogo: Catalogo, ext: Extraccion) -> None:
     tag = m.tag  # None si se dijo "la bomba"
-
     for patron, observacion in ESTADOS_BOMBA:
         if patron.search(resto):
             ext.filas.append(Fila(tag, "estado", None, None, observacion))
             break
-
-    idx = resto.find(" de descarga")
-    if idx >= 0:
-        tokens = resto[:idx].split()
-        unidad = UNIDADES_DE_PRESION.get(tokens[-1]) if tokens else None
-        if unidad is not None:
-            tokens = tokens[:-1]
-        n = numero_antes_de(tokens, decimal=False, basura=2)  # tolera la unidad mal transcripta: "1610 p si"
-        if n is not None:
-            if unidad is None and tag is not None:
-                unidad = catalogo.unidad_manometro(
-                    tag
-                )  # el operador no siempre dice la unidad: va la del manómetro
-            ext.filas.append(Fila(tag, VARIABLE_PRESION_BOMBA, n.valor, unidad))
-
+    _extraer_presion_bomba(tag, resto, catalogo, ext)
     if "empaquetadura" in resto:
         fuerte = bool(re.search(r"pierde bastante|chorrea", resto))
         obs = "pérdida importante por empaquetadura" if fuerte else "goteo por empaquetadura"
-        # El caudal de goteo no se dicta: la fila lleva la observación y el valor se pregunta/corrige después.
         ext.filas.append(Fila(tag, VARIABLE_GOTEO, None, "gotas/min", obs))
-
-    idx = resto.find(" grados")
-    if idx >= 0 and "rodamiento" in resto[:idx]:
-        n = numero_antes_de(resto[:idx].split(), decimal=False)
-        if n is not None:
-            obs = "rodamiento caliente" if n.valor > LIMITE_RODAMIENTO_CALIENTE else None
-            ext.filas.append(Fila(tag, VARIABLE_TEMPERATURA, n.valor, "degC", obs))
-
+    _extraer_temperatura_bomba(tag, resto, ext)
     if re.search(r"aceite (en el visor|esta bajo)|visor de aceite esta bajo|no tiene aceite", resto):
         ext.filas.append(Fila(tag, "nivel_aceite_visor", None, None, "nivel de aceite bajo"))
-
-    c = re.search(r"correas estan ([a-z ]+?)(?: chillan| saque|$)", resto)
-    if c:
+    if c := re.search(r"correas estan ([a-z ]+?)(?: chillan| saque|$)", resto):
         ext.filas.append(Fila(tag, "estado_correas", None, None, f"correas {c.group(1).strip()}"))
-
     for patron, observacion in RUIDOS:
         if patron.search(resto):
             ext.filas.append(Fila(tag, "ruido", None, None, observacion))

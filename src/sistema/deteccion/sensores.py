@@ -154,6 +154,26 @@ class DetectorSostenido:
             return evento
         return None
 
+    def _pares_colmatacion(
+        self, tag: str, dps: list[dict], caudales: list[dict]
+    ) -> list[tuple[datetime, float]]:
+        caudal_por_ts = {
+            m["ts"]: float(m["valor"])
+            for m in caudales
+            if isinstance(m, dict) and m.get("ts") and m.get("valor") is not None
+        }
+        pares: list[tuple[datetime, float]] = []
+        for m in dps:
+            if not isinstance(m, dict):
+                continue
+            ts_muestra, dp = m.get("ts"), m.get("valor")
+            q = caudal_por_ts.get(ts_muestra) if ts_muestra else None
+            if ts_muestra and dp is not None and q is not None and q >= self.p.colmatacion_caudal_min:
+                dp_corr = float(dp) * (self.p.colmatacion_caudal_diseno / q) ** 2
+                pares.append((datetime.fromisoformat(str(ts_muestra)), dp_corr))
+        pares.sort(key=lambda item: item[0])
+        return pares
+
     def _evaluar_colmatacion(
         self, tag: str | None, variable: str | None, valor: float, ts: datetime
     ) -> EventoSistema | None:
@@ -169,43 +189,22 @@ class DetectorSostenido:
         if valor < self.p.colmatacion_dp_min:
             st.activa = False
             return None
-        if st.activa:
+        if st.activa or (
+            st.ultimo_chequeo is not None
+            and 0 <= (ts - st.ultimo_chequeo).total_seconds() < self.p.colmatacion_intervalo_s
+        ):
             return None
-        if st.ultimo_chequeo is not None:
-            transcurrido = (ts - st.ultimo_chequeo).total_seconds()
-            if 0 <= transcurrido < self.p.colmatacion_intervalo_s:
-                return None
         st.ultimo_chequeo = ts
 
         desde = (ts - timedelta(hours=self.p.colmatacion_ventana_h)).isoformat()
-        hasta = ts.isoformat()
         try:
-            dps = self._historian(tag, "presion_diferencial", desde, hasta)
-            caudales = self._historian("FT-401", "caudal", desde, hasta)
+            dps = self._historian(tag, "presion_diferencial", desde, ts.isoformat())
+            caudales = self._historian("FT-401", "caudal", desde, ts.isoformat())
         except Exception as exc:
             log.warning("no se pudo consultar el historian para colmatación de %s: %s", tag, exc)
             return None
 
-        caudal_por_ts = {
-            m["ts"]: float(m["valor"])
-            for m in caudales
-            if isinstance(m, dict) and m.get("ts") and m.get("valor") is not None
-        }
-        pares: list[tuple[datetime, float]] = []
-        for m in dps:
-            if not isinstance(m, dict):
-                continue
-            ts_muestra = m.get("ts")
-            dp = m.get("valor")
-            if not ts_muestra or dp is None:
-                continue
-            q = caudal_por_ts.get(ts_muestra)
-            if q is None or q < self.p.colmatacion_caudal_min:
-                continue
-            dp_corr = float(dp) * (self.p.colmatacion_caudal_diseno / q) ** 2
-            pares.append((datetime.fromisoformat(str(ts_muestra)), dp_corr))
-
-        pares.sort(key=lambda item: item[0])
+        pares = self._pares_colmatacion(tag, dps, caudales)
         tramo = self.p.colmatacion_tramo
         if len(pares) < max(self.p.colmatacion_min_muestras, tramo * 3):
             return None
@@ -215,14 +214,12 @@ class DetectorSostenido:
 
         valores = [v for _, v in pares]
         inicio = sum(valores[:tramo]) / tramo
-        mitad = len(valores) // 2
-        desplazamiento = tramo // 2
-        medio = sum(valores[mitad - desplazamiento : mitad - desplazamiento + tramo]) / tramo
+        mitad = len(valores) // 2 - tramo // 2
+        medio = sum(valores[mitad : mitad + tramo]) / tramo
         fin = sum(valores[-tramo:]) / tramo
         delta = fin - inicio
         tasa = delta / horas
         tasa_normal = TASAS_NORMALES_FILTRO.get(tag, 1.6 * (0.75 / (30 * 24)))
-
         if delta < self.p.colmatacion_delta_min or not (fin > medio > inicio):
             return None
         if tasa < self.p.colmatacion_factor * tasa_normal:
@@ -230,7 +227,6 @@ class DetectorSostenido:
 
         st.activa = True
         st.episodio = ts.strftime("%Y%m%d")
-        factor = tasa / tasa_normal
         evento = EventoSistema(
             id=f"EV-SEN-{tag}-colmatacion-{st.episodio}",
             ts=ts,
@@ -240,7 +236,7 @@ class DetectorSostenido:
             nota_ids=[],
             resumen=(
                 f"F07 colmatación acelerada en filtro {tag}: ΔP corregida subió de "
-                f"{inicio:.2f} a {fin:.2f} kg/cm² en {horas:.1f} h ({factor:.1f}x lo normal)."
+                f"{inicio:.2f} a {fin:.2f} kg/cm² en {horas:.1f} h ({tasa / tasa_normal:.1f}x lo normal)."
                 + self._contexto(tag, ts)
             ),
         )

@@ -56,7 +56,8 @@ class Fila:
     def a_contrato(self, observacion_visible: str | None = None) -> FilaParte:
         """La fila como se muestra en la tablet. `observacion_visible` reemplaza a la observación real solo en
         pantalla (p. ej. «provisional: ¿1,8 o 18?»): la observación guardada no cambia."""
-        assert self.tag is not None, "una fila sin equipo no se muestra"
+        if self.tag is None:
+            raise ValueError("una fila sin equipo no se muestra")
         return FilaParte(
             tag=self.tag,
             variable=self.variable,

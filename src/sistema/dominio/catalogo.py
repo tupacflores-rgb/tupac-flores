@@ -103,6 +103,37 @@ class Catalogo:
         salida.extend(self._difusas(texto_normalizado, salida))
         return sorted(salida, key=lambda m: m.inicio)
 
+    def _candidatas_alias(
+        self,
+        palabras: list[tuple[int, int, str]],
+        exactas: list[Mencion],
+        alias: str,
+        tag: str,
+    ) -> list[tuple[int, int, int, str, str]]:
+        plano, k = alias.replace(" ", ""), len(alias.split())
+        tolerancia = 2 if len(plano) >= 9 else 1
+        halladas: list[tuple[int, int, int, str, str]] = []
+        for i in range(len(palabras)):
+            for largo in (k, k - 1, k + 1):
+                if largo < 1 or i + largo > len(palabras):
+                    continue
+                ventana = palabras[i : i + largo]
+                s = "".join(w[2] for w in ventana)
+                if s.isdigit() or abs(len(s) - len(plano)) > tolerancia:
+                    continue
+                d = distancia_de_edicion(s, plano)
+                if (d == 0 and " ".join(w[2] for w in ventana) == alias) or d > tolerancia:
+                    continue
+                if not self._identificador_coincide(ventana, alias):
+                    continue
+                inicio, fin = ventana[0][0], ventana[-1][1]
+                if any(inicio < e.fin and e.inicio < fin for e in exactas):
+                    continue
+                despues = palabras[i + largo : i + largo + VENTANA_DE_CONTEXTO]
+                if any(w[2] in CONTEXTO_DE_EQUIPO for w in despues):
+                    halladas.append((d, inicio, fin, tag, alias))
+        return halladas
+
     def _difusas(self, norm: str, exactas: list[Mencion]) -> list[Mencion]:
         """Nombres de equipo mal oídos («a uno» por «la uno»): hasta 2 letras de diferencia sobre el nombre
         sin espacios (1 si es corto), con una variable o unidad cerca y sin pisar una mención exacta.
@@ -111,36 +142,14 @@ class Catalogo:
         palabras = [(m.start(), m.end(), m.group()) for m in re.finditer(r"\S+", norm)]
         candidatas: list[tuple[int, int, int, str, str]] = []
         for alias, tag in self._naturales:
-            plano, k = alias.replace(" ", ""), len(alias.split())
-            tolerancia = 2 if len(plano) >= 9 else 1
-            for i in range(len(palabras)):
-                for largo in (k, k - 1, k + 1):
-                    if largo < 1 or i + largo > len(palabras):
-                        continue
-                    ventana = palabras[i : i + largo]
-                    s = "".join(w[2] for w in ventana)
-                    if s.isdigit() or abs(len(s) - len(plano)) > tolerancia:
-                        continue
-                    d = distancia_de_edicion(s, plano)
-                    # d == 0 con otras palabras es el nombre pegado («launo»); si ya es el nombre, ya se vio.
-                    if (d == 0 and " ".join(w[2] for w in ventana) == alias) or d > tolerancia:
-                        continue
-                    if not self._identificador_coincide(ventana, alias):
-                        continue
-                    inicio, fin = ventana[0][0], ventana[-1][1]
-                    if any(inicio < e.fin and e.inicio < fin for e in exactas):
-                        continue
-                    despues = palabras[i + largo : i + largo + VENTANA_DE_CONTEXTO]
-                    if any(w[2] in CONTEXTO_DE_EQUIPO for w in despues):
-                        candidatas.append((d, inicio, fin, tag, alias))
+            candidatas.extend(self._candidatas_alias(palabras, exactas, alias, tag))
         elegidas: list[Mencion] = []
         for d, inicio, fin, tag, alias in sorted(candidatas):
             if any(inicio < e.fin and e.inicio < fin for e in elegidas):
                 continue
             rivales = {c[3] for c in candidatas if c[0] == d and c[1] == inicio and c[2] == fin}
-            if len(rivales) > 1:
-                continue
-            elegidas.append(Mencion(inicio, fin, tag, self.equipos[tag].tipo, alias))
+            if len(rivales) == 1:
+                elegidas.append(Mencion(inicio, fin, tag, self.equipos[tag].tipo, alias))
         return elegidas
 
     @staticmethod

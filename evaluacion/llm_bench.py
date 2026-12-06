@@ -47,8 +47,8 @@ def ram_pico(contenedor: str, parar: threading.Event, salida: list[float]) -> No
             uso = r.stdout.split("/")[0].strip()
             n = float("".join(c for c in uso if c.isdigit() or c == "."))
             salida.append(n * (1024 if "GiB" in uso else 1))
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[ram_pico] error consultando {contenedor}: {exc}", flush=True)
         parar.wait(1.0)
 
 

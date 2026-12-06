@@ -48,44 +48,39 @@ def _es_numerico(token: str) -> bool:
     return token in PALABRAS_NUMERICAS or bool(RE_DIGITOS.match(token))
 
 
+def _paso_cardinal(p: str, total: int, actual: int, ultimo: str) -> tuple[int, int, str] | None:
+    if p in UNIDADES:
+        v = UNIDADES[p]
+        if ultimo in {"unidad", "decena"} or (ultimo == "y" and v >= 10):
+            return None
+        return total, actual + v, "unidad" if v < 30 else "decena"
+    if p in DECENAS:
+        if ultimo in {"unidad", "decena"}:
+            return None
+        return total, actual + DECENAS[p], "decena"
+    if p in CENTENAS:
+        if ultimo in {"unidad", "decena", "centena"}:
+            return None
+        return total, actual + CENTENAS[p], "centena"
+    if p == "mil":
+        return total + (actual or 1) * 1000, 0, "mil"
+    if p == "y" and ultimo == "decena":
+        return total, actual, "y"
+    return None
+
+
 def entero_en_palabras(palabras: list[str]) -> int | None:
     """Valor de un cardinal completo ("mil seiscientos cuarenta"), o None si no es un cardinal válido."""
     if not palabras:
         return None
     total = actual = 0
-    ultimo = ""  # clase del token anterior: unidad | decena | centena | mil | y
+    ultimo = ""
     for p in palabras:
-        if p in UNIDADES:
-            v = UNIDADES[p]
-            # Dos unidades seguidas ("uno ocho") no forman un cardinal; tras una decena solo si hay "y".
-            if ultimo == "unidad" or (ultimo == "decena") or (ultimo == "y" and v >= 10):
-                return None
-            actual += v
-            ultimo = "unidad" if v < 30 else "decena"
-        elif p in DECENAS:
-            if ultimo in {"unidad", "decena"}:
-                return None
-            actual += DECENAS[p]
-            ultimo = "decena"
-        elif p in CENTENAS:
-            if ultimo in {"unidad", "decena", "centena"}:
-                return None
-            actual += CENTENAS[p]
-            ultimo = "centena"
-        elif p == "mil":
-            actual = (actual or 1) * 1000
-            total += actual
-            actual = 0
-            ultimo = "mil"
-        elif p == "y":
-            if ultimo != "decena":
-                return None
-            ultimo = "y"
-        else:
+        res = _paso_cardinal(p, total, actual, ultimo)
+        if res is None:
             return None
-    if ultimo == "y":
-        return None
-    return total + actual
+        total, actual, ultimo = res
+    return None if ultimo == "y" else total + actual
 
 
 def _digito(palabra: str) -> int | None:
@@ -111,6 +106,20 @@ def _desde_digitos(token: str, decimal: bool) -> Numero | None:
     return None
 
 
+def _leer_con_separador_decimal(palabras: list[str]) -> Numero | None:
+    for i, p in enumerate(palabras):
+        if p not in SEPARADORES_DECIMALES or not (0 < i < len(palabras) - 1):
+            continue
+        izquierda = entero_en_palabras(palabras[:i])
+        if izquierda is None and i == 1 and palabras[0].isdigit():
+            izquierda = int(palabras[0])
+        digitos = [_digito(d) if not d.isdigit() else int(d) for d in palabras[i + 1 :]]
+        if izquierda is not None and digitos and all(d is not None and d < 10 for d in digitos):
+            return Numero(izquierda + int("".join(str(d) for d in digitos)) / 10 ** len(digitos))
+        return None
+    return None
+
+
 def leer(palabras: list[str], decimal: bool = False) -> Numero | None:
     """Interpreta una serie de tokens numéricos. `decimal=True` para magnitudes con decimales
     (diferencial, nivel): permite "uno ocho" = 1,8. Con `decimal=False` espera un entero."""
@@ -118,35 +127,16 @@ def leer(palabras: list[str], decimal: bool = False) -> Numero | None:
         return None
     if len(palabras) == 1 and RE_DIGITOS.match(palabras[0]):
         return _desde_digitos(palabras[0], decimal)
-    # Cifras sueltas: "1 8" -> 1,8 (solo en modo decimal).
     if decimal and all(p.isdigit() and len(p) == 1 for p in palabras) and len(palabras) == 2:
         return Numero(float(f"{palabras[0]}.{palabras[1]}"))
-    # "uno y medio"
     if palabras[-1] in {"medio", "media"} and len(palabras) >= 2 and palabras[-2] == "y":
         base = entero_en_palabras(palabras[:-2])
-        if base is not None and decimal:
-            return Numero(base + 0.5)
-        return None
-    # "uno coma ocho", "seis con dos"
-    for i, p in enumerate(palabras):
-        if p in SEPARADORES_DECIMALES and 0 < i < len(palabras) - 1:
-            izquierda = entero_en_palabras(palabras[:i])
-            if izquierda is None and i == 1 and palabras[0].isdigit():
-                izquierda = int(palabras[0])
-            derecha = palabras[i + 1 :]
-            digitos = [_digito(d) if not d.isdigit() else int(d) for d in derecha]
-            if (
-                izquierda is not None
-                and digitos
-                and all(d is not None and d < 10 for d in digitos)
-                and decimal
-            ):
-                return Numero(izquierda + int("".join(str(d) for d in digitos)) / 10 ** len(digitos))
-            return None
+        return Numero(base + 0.5) if (base is not None and decimal) else None
+    if any(p in SEPARADORES_DECIMALES for p in palabras[1:-1]):
+        return _leer_con_separador_decimal(palabras) if decimal else None
     entero = entero_en_palabras(palabras)
     if entero is not None:
         return Numero(float(entero), entero_dicho=decimal and entero >= 10)
-    # "uno ocho", "cero ocho": entero de una cifra seguido de cifras sueltas
     if decimal and len(palabras) >= 2:
         cifras = [_digito(p) for p in palabras]
         if all(c is not None for c in cifras):

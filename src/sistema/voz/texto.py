@@ -84,12 +84,29 @@ UMBRAL_FRASE = 0.88
 UMBRAL_FRASE_CORTA = 0.93  # hasta 8 letras sin espacios: menos margen para no cambiar palabras legítimas
 
 
-def canonizar_frases(t: str) -> str:
-    """Reemplaza por su forma canónica las frases conocidas mal pegadas o mal cortadas por el ASR.
+def _buscar_reemplazo_frase(
+    palabras: list[str], i: int, frase: str, plana: str, k: int, umbral: float
+) -> tuple[int, list[str]] | None:
+    for aproximada in (False, True):
+        for largo in (k, k - 1, k + 1):
+            if largo < 1 or i + largo > len(palabras) or (aproximada and largo != k):
+                continue
+            ventana = palabras[i : i + largo]
+            if any(c.isdigit() for p in ventana for c in p) or " ".join(ventana) == frase:
+                continue
+            s = "".join(ventana)
+            ok = (
+                abs(len(s) - len(plana)) <= 1 and SequenceMatcher(None, s, plana).ratio() >= umbral
+                if aproximada
+                else s == plana
+            )
+            if ok:
+                return largo, frase.split()
+    return None
 
-    Ventanas de palabras que coinciden sin espacios: igual de palabras que la frase -> con tolerancia;
-    distinta cantidad (palabras pegadas o partidas) -> solo si coinciden exactamente sin espacios. Nunca
-    toca números."""
+
+def canonizar_frases(t: str) -> str:
+    """Reemplaza por su forma canónica las frases conocidas mal pegadas o mal cortadas por el ASR."""
     palabras = t.split()
     for frase in sorted(FRASES_CONOCIDAS, key=len, reverse=True):
         plana, k = frase.replace(" ", ""), len(frase.split())
@@ -99,28 +116,7 @@ def canonizar_frases(t: str) -> str:
             if i + k <= len(palabras) and " ".join(palabras[i : i + k]) == frase:
                 i += k
                 continue
-            reemplazo = None
-            # Primero lo exacto sin espacios (pegado o partido), después la coincidencia aproximada.
-            for aproximada in (False, True):
-                for largo in (k, k - 1, k + 1):
-                    if largo < 1 or i + largo > len(palabras) or (aproximada and largo != k):
-                        continue
-                    ventana = palabras[i : i + largo]
-                    if any(c.isdigit() for p in ventana for c in p) or " ".join(ventana) == frase:
-                        continue
-                    s = "".join(ventana)
-                    if aproximada:
-                        ok = (
-                            abs(len(s) - len(plana)) <= 1
-                            and SequenceMatcher(None, s, plana).ratio() >= umbral
-                        )
-                    else:
-                        ok = s == plana
-                    if ok:
-                        reemplazo = (largo, frase.split())
-                        break
-                if reemplazo:
-                    break
+            reemplazo = _buscar_reemplazo_frase(palabras, i, frase, plana, k, umbral)
             if reemplazo:
                 palabras[i : i + reemplazo[0]] = reemplazo[1]
                 i += len(reemplazo[1])
