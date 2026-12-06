@@ -65,6 +65,7 @@ class Fotos:
         espera_reintento_s: float = 30.0,
         reloj: Callable[[], float] = time.monotonic,
         max_fotos: int = 2000,
+        recuperar_notas: Callable[[], None] | None = None,
     ):
         """`descargar(url)`: los bytes o levanta; trae su timeout y reintentos (PlantaApi.descargar)."""
         self._descargar = descargar
@@ -73,6 +74,7 @@ class Fotos:
         self._espera = espera_reintento_s
         self._reloj = reloj
         self._max_fotos = max(50, int(max_fotos))
+        self._recuperar_notas = recuperar_notas
         self._lock = threading.Lock()
         self._fotos: OrderedDict[str, Foto] = OrderedDict()
         self._proximo: dict[str, float] = {}  # url -> cuándo se puede reintentar
@@ -271,6 +273,18 @@ class Fotos:
             self._base.guardar_foto(
                 f.url, f.nota_id, f.estado, f.sha256, f.ruta, f.bytes, f.intentos, f.error
             )
+        except psycopg.errors.ForeignKeyViolation as fk_err:
+            if self._recuperar_notas is not None:
+                self._recuperar_notas()
+                try:
+                    self._base.guardar_foto(
+                        f.url, f.nota_id, f.estado, f.sha256, f.ruta, f.bytes, f.intentos, f.error
+                    )
+                    return
+                except (psycopg.Error, OSError, ValueError) as retry_err:
+                    log.warning("no se pudo persistir la foto %s (%s)", f.url, retry_err)
+                    return
+            log.warning("no se pudo persistir la foto %s (%s)", f.url, fk_err)
         except (psycopg.Error, OSError, ValueError) as e:
             # La base caída no frena la descarga: queda en memoria.
             log.warning("no se pudo persistir la foto %s (%s)", f.url, e)

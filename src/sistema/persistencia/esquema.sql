@@ -32,9 +32,10 @@ CREATE TABLE IF NOT EXISTS mensaje_nota (
 ALTER TABLE mensaje_nota ADD COLUMN IF NOT EXISTS creado timestamptz NOT NULL DEFAULT now();
 
 -- Consumo por nota y carril (pasos, tokens, milisegundos, motivo de corte). Ver control/presupuesto.py.
+-- No lleva FK hacia `nota` para preservar la retención independiente de 30 días frente a la purga de 7 días de `nota`.
 CREATE TABLE IF NOT EXISTS consumo (
     id         bigserial PRIMARY KEY,
-    nota_id    text NOT NULL REFERENCES nota (nota_id) ON DELETE CASCADE,
+    nota_id    text NOT NULL,
     carril     text NOT NULL,
     pasos      integer NOT NULL,
     tokens_in  integer NOT NULL DEFAULT 0,
@@ -183,8 +184,5 @@ BEGIN
         ALTER TABLE foto ADD CONSTRAINT foto_nota_id_fkey
             FOREIGN KEY (nota_id) REFERENCES nota (nota_id) ON DELETE CASCADE;
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'consumo_nota_id_fkey') THEN
-        ALTER TABLE consumo ADD CONSTRAINT consumo_nota_id_fkey
-            FOREIGN KEY (nota_id) REFERENCES nota (nota_id) ON DELETE CASCADE;
-    END IF;
+    ALTER TABLE consumo DROP CONSTRAINT IF EXISTS consumo_nota_id_fkey;
 END $$;

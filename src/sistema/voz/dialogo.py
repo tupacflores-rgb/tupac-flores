@@ -22,6 +22,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
+import psycopg
 from planta_contrato import MensajeTablet, NotaRecorrida, Pantalla, RespuestaOperador, Topicos
 
 from ..config import Config
@@ -100,9 +101,11 @@ class Dialogo:
         al_confirmar: Callable[[Estado], None] | None = None,
         rango: RangoHistorico | None = None,
         respaldo: RespaldoLLM | None = None,
+        recuperar_notas: Callable[[], None] | None = None,
     ):
         self._rango = rango
         self._respaldo = respaldo
+        self._recuperar_notas = recuperar_notas
         self._config = config
         self._salida = salida
         self._base = base
@@ -151,6 +154,18 @@ class Dialogo:
                 self._estados.pop(victima, None)
         try:
             self._base.guardar_dialogo(est.nota_id, est.a_dict())
+        except psycopg.errors.ForeignKeyViolation as fk_err:
+            if self._recuperar_notas is not None:
+                self._recuperar_notas()
+                try:
+                    self._base.guardar_dialogo(est.nota_id, est.a_dict())
+                    return
+                except Exception as retry_err:
+                    log.warning(
+                        "no se pudo persistir el diálogo de %s (%s); sigue en memoria", est.nota_id, retry_err
+                    )
+                    return
+            log.warning("no se pudo persistir el diálogo de %s (%s); sigue en memoria", est.nota_id, fk_err)
         except Exception as e:
             log.warning("no se pudo persistir el diálogo de %s (%s); sigue en memoria", est.nota_id, e)
 
@@ -467,6 +482,15 @@ class Dialogo:
         self._guardar(est)  # antes de publicar: la respuesta puede llegar enseguida
         try:
             self._base.registrar_mensaje(mensaje_id, est.nota_id)
+        except psycopg.errors.ForeignKeyViolation as fk_err:
+            if self._recuperar_notas is not None:
+                self._recuperar_notas()
+                try:
+                    self._base.registrar_mensaje(mensaje_id, est.nota_id)
+                except Exception as retry_err:
+                    log.warning("no se pudo registrar %s (%s)", mensaje_id, retry_err)
+            else:
+                log.warning("no se pudo registrar %s (%s)", mensaje_id, fk_err)
         except Exception as e:
             log.warning("no se pudo registrar %s (%s)", mensaje_id, e)
         contrato_filas = [
