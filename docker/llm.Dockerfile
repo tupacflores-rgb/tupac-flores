@@ -21,6 +21,10 @@ RUN mkdir -p /modelos && sh /preparar.sh
 FROM ollama/ollama:${OLLAMA_VERSION}
 COPY --from=modelos /modelos /modelos
 COPY llm/arranque.sh /arranque.sh
+RUN groupadd --system --gid 10004 ollama \
+    && useradd --system --uid 10004 --gid 10004 ollama \
+    && chown -R ollama:ollama /modelos /arranque.sh
+USER ollama
 ENV OLLAMA_MODELS=/modelos \
     OLLAMA_HOST=0.0.0.0:11434 \
     OLLAMA_NUM_PARALLEL=1 \

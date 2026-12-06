@@ -23,8 +23,9 @@ repos:
 
       - id: secretos
         name: detect-secrets
-        entry: detect-secrets-hook --disable-plugin HexHighEntropyString --disable-plugin Base64HighEntropyString
+        entry: detect-secrets-hook
         language: system
+        exclude: ^(docs/resultados/|docker/.*\.Dockerfile|requirements\.lock)
         pass_filenames: true
 
       - id: tests-rapidos

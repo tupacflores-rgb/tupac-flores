@@ -36,10 +36,12 @@ services:
       <<: *proxy
       SISTEMA_NOMBRE: ${SISTEMA_NOMBRE:-Rolando Flores}
       MQTT_HOST: broker
+      MQTT_USUARIO: ${MQTT_USUARIO:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
       # Nombre del proyecto de compose: define el client_id MQTT (<proyecto>-agente) y evita pisar sesiones.
       COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME:-tupac-flores}
       PLANTA_URL: http://sim:8100
-      DATABASE_URL: postgresql://sistema:${POSTGRES_PASSWORD:-sistema}@db:5432/sistema
+      DATABASE_URL: postgresql://sistema:${POSTGRES_PASSWORD:-sistema}@db:5432/sistema  # pragma: allowlist secret
       ASR_URL: http://asr:8000
       EMB_URL: http://emb:8000
       LLM_URL: http://llm:11434
@@ -50,7 +52,19 @@ services:
       GEMINI_MODELO_ESCALAMIENTO: ${GEMINI_MODELO_ESCALAMIENTO:-gemini-3.5-flash}
       GEMINI_MODELO_VISION: ${GEMINI_MODELO_VISION:-gemini-3.5-flash-lite}
       ENLACE_DESTINO: ${ENLACE_DESTINO:-generativelanguage.googleapis.com:443}
+      HITL_HMAC_SECRET: ${HITL_HMAC_SECRET:-}
+      AGENTE_HTTP_PUERTO: ${AGENTE_HTTP_PUERTO:-8080}
       LOG_FORMATO: ${LOG_FORMATO:-json}
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u,sys; sys.exit(0 if u.build_opener(u.ProxyHandler({})).open('http://localhost:8080/salud', timeout=3).status == 200 else 1)"
+      interval: 5s
+      timeout: 4s
+      retries: 20
+      start_period: 15s
     volumes:
       - agente-journal:/var/lib/sistema/journal
       - agente-fotos:/var/lib/sistema/fotos

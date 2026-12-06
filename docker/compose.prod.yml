@@ -1,0 +1,33 @@
+# Override endurecido para despliegue en producción real:
+#   docker compose -f docker-compose.yml -f docker/compose.prod.yml up -d
+# Exige credenciales explícitas (sin defaults débiles) y bloquea escalamiento de privilegios.
+
+services:
+  agente:
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      DATABASE_URL: postgresql://sistema:${POSTGRES_PASSWORD:?Definir POSTGRES_PASSWORD en producción}@db:5432/sistema
+      HITL_HMAC_SECRET: ${HITL_HMAC_SECRET:?Definir HITL_HMAC_SECRET en producción}
+      MQTT_USUARIO: ${MQTT_USUARIO:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+
+  asr:
+    security_opt:
+      - no-new-privileges:true
+
+  emb:
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      DATABASE_URL: postgresql://sistema:${POSTGRES_PASSWORD:?Definir POSTGRES_PASSWORD en producción}@db:5432/sistema
+
+  llm:
+    security_opt:
+      - no-new-privileges:true
+
+  db:
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Definir POSTGRES_PASSWORD en producción}
