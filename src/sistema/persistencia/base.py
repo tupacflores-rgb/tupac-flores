@@ -8,6 +8,7 @@ import threading
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime
+from typing import Any
 
 import psycopg
 from psycopg_pool import ConnectionPool
@@ -375,21 +376,14 @@ class Base:
         tarea: str | None = None,
         limite: int = 100,
     ) -> list[dict]:
-        filtros: list[str] = []
-        params: list[object] = []
-        if correlation_id is not None:
-            filtros.append("correlation_id = %s")
-            params.append(correlation_id)
-        if tarea is not None:
-            filtros.append("tarea = %s")
-            params.append(tarea)
-        where = f"WHERE {' AND '.join(filtros)} " if filtros else ""
-        params.append(limite)
         filas = self.ejecutar(
             "SELECT id, ts, correlation_id, tarea, destino, modelo, tools, "
             "tokens_in, tokens_out, tokens_cached, costo_usd, ms, cache_hit, resultado "
-            f"FROM registro_decision {where}ORDER BY id DESC LIMIT %s",
-            tuple(params),
+            "FROM registro_decision "
+            "WHERE (%s::text IS NULL OR correlation_id = %s) "
+            "AND (%s::text IS NULL OR tarea = %s) "
+            "ORDER BY id DESC LIMIT %s",
+            (correlation_id, correlation_id, tarea, tarea, limite),
         )
         salida: list[dict] = []
         for fila in filas:
@@ -423,7 +417,7 @@ class Base:
             "SUM(CASE WHEN cache_hit THEN 1 ELSE 0 END) "
             "FROM registro_decision GROUP BY tarea, modelo ORDER BY tarea, modelo"
         )
-        grupos = [
+        grupos: list[dict[str, Any]] = [
             {
                 "tarea": str(t),
                 "modelo": str(m),
@@ -437,12 +431,12 @@ class Base:
             for t, m, n, tin, tout, tcached, costo, hits in filas
         ]
         return {
-            "llamadas": sum(g["llamadas"] for g in grupos),
-            "tokens_in": sum(g["tokens_in"] for g in grupos),
-            "tokens_out": sum(g["tokens_out"] for g in grupos),
-            "tokens_cached": sum(g["tokens_cached"] for g in grupos),
-            "costo_usd": round(sum(g["costo_usd"] for g in grupos), 8),
-            "cache_hits": sum(g["cache_hits"] for g in grupos),
+            "llamadas": sum(int(g["llamadas"]) for g in grupos),
+            "tokens_in": sum(int(g["tokens_in"]) for g in grupos),
+            "tokens_out": sum(int(g["tokens_out"]) for g in grupos),
+            "tokens_cached": sum(int(g["tokens_cached"]) for g in grupos),
+            "costo_usd": round(sum([float(g["costo_usd"]) for g in grupos]), 8),
+            "cache_hits": sum(int(g["cache_hits"]) for g in grupos),
             "por_tarea_modelo": grupos,
         }
 

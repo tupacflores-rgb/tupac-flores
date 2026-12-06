@@ -174,20 +174,31 @@ def embed(p: PedidoEmbed) -> dict:
     return {"vectores": v.tolist()}
 
 
+_SQL_BUSCAR_PREFIJO = (
+    "SELECT cita, 1 - (embedding <=> %s::vector) AS coseno, vigente, aplica FROM fragmento_vec "
+    "WHERE (%s OR vigente) "
+    "AND (%s::text IS NULL OR cardinality(equipos) = 0 OR %s = ANY(equipos)) "
+    "ORDER BY embedding <=> %s::vector LIMIT %s"
+)
+_SQL_BUSCAR_SIN_PREFIJO = (
+    "SELECT cita, 1 - (embedding_sp <=> %s::vector) AS coseno, vigente, aplica FROM fragmento_vec "
+    "WHERE (%s OR vigente) "
+    "AND (%s::text IS NULL OR cardinality(equipos) = 0 OR %s = ANY(equipos)) "
+    "ORDER BY embedding_sp <=> %s::vector LIMIT %s"
+)
+
+
 @app.post("/buscar")
 def buscar(p: PedidoBuscar) -> dict:
     modelo = _asegurar_listo()
     t0 = time.perf_counter()
     with _un_trabajo:
         q = modelo.embed([p.pregunta], "query", p.prefijos)[0]
-    columna = "embedding" if p.prefijos else "embedding_sp"
+    sql = _SQL_BUSCAR_PREFIJO if p.prefijos else _SQL_BUSCAR_SIN_PREFIJO
     vec = _vector(q)
     with psycopg.connect(DATABASE_URL, autocommit=True, connect_timeout=3) as con:
         filas = con.execute(
-            f"SELECT cita, 1 - ({columna} <=> %s::vector) AS coseno, vigente, aplica FROM fragmento_vec "
-            f"WHERE (%s OR vigente) "
-            f"AND (%s::text IS NULL OR cardinality(equipos) = 0 OR %s = ANY(equipos)) "
-            f"ORDER BY {columna} <=> %s::vector LIMIT %s",
+            sql,
             (vec, p.incluir_vencidos, p.equipo, p.equipo, vec, p.k * 4),
         ).fetchall()
     vistas, resultados = set(), []

@@ -14,6 +14,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import cast
 from urllib.parse import unquote
 
 CORRELATION_ID: ContextVar[str | None] = ContextVar("correlation_id", default=None)
@@ -165,14 +166,17 @@ class RegistroMetricas:
 
     def exportar_prometheus(self) -> str:
         snap = self.snapshot()
+        contadores = cast(dict[str, float], snap["contadores"])
+        gauges = cast(dict[str, float], snap["gauges"])
+        latencias = cast(dict[str, dict[str, float]], snap["latencias"])
         lineas: list[str] = []
-        for k, v in sorted(snap["contadores"].items()):  # type: ignore[union-attr]
+        for k, v in sorted(contadores.items()):
             lineas.append(f"# TYPE sistema_{k} counter")
             lineas.append(f"sistema_{k} {v}")
-        for k, v in sorted(snap["gauges"].items()):  # type: ignore[union-attr]
+        for k, v in sorted(gauges.items()):
             lineas.append(f"# TYPE sistema_{k} gauge")
             lineas.append(f"sistema_{k} {v}")
-        for k, stats in sorted(snap["latencias"].items()):  # type: ignore[union-attr]
+        for k, stats in sorted(latencias.items()):
             lineas.append(f"# TYPE sistema_{k}_ms summary")
             lineas.append(f'sistema_{k}_ms{{quantile="0.5"}} {stats["p50_ms"]}')
             lineas.append(f'sistema_{k}_ms{{quantile="0.95"}} {stats["p95_ms"]}')
@@ -189,7 +193,7 @@ class ServidorObservabilidad:
         *,
         salud_fn: Callable[[], dict[str, object]],
         listo_fn: Callable[[], bool],
-        host: str = "0.0.0.0",
+        host: str = "127.0.0.1",
         puerto: int = 8080,
     ):
         self._metricas = metricas
