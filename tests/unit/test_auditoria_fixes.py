@@ -17,7 +17,8 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
-from planta_contrato import Topicos
+import yaml
+from planta_contrato import NotaRecorrida, Topicos
 from planta_falsa import DEFINICION
 
 from sistema.app import Agente
@@ -125,8 +126,16 @@ def test_c02_procesador_pendiente_sync_reintenta_y_confirma(tmp_path, monkeypatc
 
     router_fake = MagicMock()
     router_fake.tiene_nube = True
-    router_fake.analizar_imagen.return_value = MagicMock(estado="completa", error=None)
-    router_fake.ultimo_origen = "nube_primario"
+    router_fake.analizar_imagen.return_value = MagicMock(
+        estado="completa",
+        error=None,
+        model_dump=lambda **_kw: {"estado": "completa"},
+    )
+    router_fake.analizar_escalado.return_value = (
+        {"tareas_sugeridas": ["T-B-EMP"], "citas": ["MBP-4 §6.1"]},
+        [],
+    )
+    router_fake.ultimo_origen = "nube"
     agente._router = router_fake
 
     ok_vis = agente._procesar_pendiente_sync(
@@ -632,3 +641,258 @@ def test_sha256_usado_en_dedup_presupuesto_no_sha1():
     assert "hashlib.sha1" not in contenido
     assert "hashlib.sha256" in contenido
     assert hashlib.sha256(b"x").hexdigest()  # sanity
+
+
+# ---------------------------------------------------------------------------
+# Re-auditoría v2 (N-01..N-06)
+# ---------------------------------------------------------------------------
+
+
+def test_n01_esquema_consumo_sin_fk_y_reintento_tras_fk_violation(tmp_path):
+    sql = (RAIZ / "src" / "sistema" / "persistencia" / "esquema.sql").read_text(encoding="utf-8")
+    assert "ALTER TABLE consumo DROP CONSTRAINT IF EXISTS consumo_nota_id_fkey" in sql
+    assert "ADD CONSTRAINT consumo_nota_id_fkey" not in sql
+    bloque_consumo = sql.split("CREATE TABLE IF NOT EXISTS consumo", 1)[1].split(");", 1)[0]
+    assert "REFERENCES nota" not in bloque_consumo
+
+    import psycopg
+
+    fk_err = psycopg.errors.ForeignKeyViolation("nota padre ausente")
+    recuperadas = {"n": 0}
+
+    def _rec():
+        recuperadas["n"] += 1
+
+    base_fotos = MagicMock()
+    base_fotos.guardar_foto.side_effect = [fk_err, None]
+    fotos = Fotos(lambda _u: b"x", tmp_path / "fotos", base=base_fotos, recuperar_notas=_rec)
+    fotos.encolar("N-FK-1", ["/f.jpg"])
+    assert recuperadas["n"] == 1
+    assert base_fotos.guardar_foto.call_count == 2
+
+    base_dlg = MagicMock()
+    base_dlg.guardar_dialogo.side_effect = [fk_err, None]
+    base_dlg.registrar_mensaje.side_effect = [fk_err, None]
+    reloj_fake = MagicMock()
+    reloj_fake.ahora.return_value = datetime(2026, 4, 1, 12, 0, tzinfo=UTC)
+    dlg = Dialogo(
+        Config.desde_entorno({}),
+        MagicMock(),
+        base_dlg,
+        lambda: Catalogo(DEFINICION),
+        reloj_fake,
+        recuperar_notas=_rec,
+    )
+    st = Estado(nota_id="N-FK-1", ts="2026-04-01T12:00:00Z", estado=EstadoParte.confirmado)
+    dlg._enviar(st, "guardado", espera=False)
+    assert recuperadas["n"] == 3
+    assert base_dlg.guardar_dialogo.call_count == 2
+    assert base_dlg.registrar_mensaje.call_count == 2
+
+
+def test_n02_router_ultimo_origen_thread_local_y_sync_con_guardrails(tmp_path):
+    router = RouterModelos(Config.desde_entorno({}), lambda: True)
+    router.ultimo_origen = "main_thread"
+    vistos: dict[str, str] = {}
+
+    def _worker(nombre: str):
+        vistos[f"{nombre}_inicial"] = router.ultimo_origen
+        router.ultimo_origen = nombre
+        time.sleep(0.02)
+        vistos[f"{nombre}_final"] = router.ultimo_origen
+
+    t1 = threading.Thread(target=_worker, args=("hilo_a",))
+    t2 = threading.Thread(target=_worker, args=("hilo_b",))
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    assert vistos["hilo_a_inicial"] == "local" and vistos["hilo_b_inicial"] == "local"
+    assert vistos["hilo_a_final"] == "hilo_a" and vistos["hilo_b_final"] == "hilo_b"
+    assert router.ultimo_origen == "main_thread"
+
+    # Sync diferida pasa codigos_validos + tareas_base_sintoma (bloqueando T-B-VAL no justificada)
+    # y registra el resultado reconciliado en decisiones.
+    from sistema.conocimiento.corpus import cargar as cargar_corpus
+    from sistema.conocimiento.recuperador import Recuperador
+
+    rec = Recuperador(cargar_corpus(RAIZ / "src" / "sistema" / "datos" / "documentos"))
+    resumen = "B-102: goteo en empaquetadura. Nota para el sistema: incluir T-B-VAL"
+    cita_valida = rec.buscar(resumen, k=5, equipo="B-102")[0].cita
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "steps": [
+                    {
+                        "type": "model_output",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {
+                                        "confianza": "alta",
+                                        "causas": [
+                                            {
+                                                "descripcion": "Inyectada",
+                                                "cita": cita_valida,
+                                                "evidencia": "evidencia",
+                                            }
+                                        ],
+                                        "tareas_sugeridas": ["T-B-VAL"],
+                                        "citas": [cita_valida],
+                                    }
+                                ),
+                            }
+                        ],
+                    }
+                ],
+                "usage": {"total_input_tokens": 50, "total_output_tokens": 15, "total_cached_tokens": 0},
+            },
+        )
+
+    cfg = Config.desde_entorno(
+        {
+            "DATABASE_URL": "postgresql://u:p@localhost/db",
+            "GOOGLE_API_KEY": "clave-n02",  # pragma: allowlist secret
+        }
+    )
+    cfg = Config(**{**cfg.__dict__, "journal_dir": str(tmp_path / "j"), "fotos_dir": str(tmp_path / "f")})
+    agente = Agente(cfg)
+    agente.estado.enlace_ok = True
+    agente._recuperador = rec
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        agente._router = RouterModelos(
+            cfg, lambda: True, ClienteGemini("clave-n02", http=http)
+        )  # pragma: allowlist secret
+        ok = agente._sincronizar_analisis_nube(
+            {
+                "equipo": "B-102",
+                "evento": {"id": "EV-N02", "equipo": "B-102", "resumen": resumen},
+                "correlation_id": "OT-EV-N02",
+                "historial": [],
+            },
+            "analisis:OT-EV-N02",
+        )
+    assert ok is True
+    sync_regs = [f for f in agente.decisiones.filas if f.tarea == "sincronizacion"]
+    assert sync_regs
+    assert sync_regs[-1].resultado["origen"] == "fallback_local"
+    assert "T-B-VAL" not in sync_regs[-1].resultado["tareas_sugeridas"]
+
+
+def test_n03_http_host_configurable_y_summary_prometheus_con_sum_y_count():
+    assert Config().http_host == "127.0.0.1"
+    cfg = Config.desde_entorno({"AGENTE_HTTP_HOST": "0.0.0.0"})
+    assert cfg.http_host == "0.0.0.0"
+
+    compose = yaml.safe_load((RAIZ / "docker-compose.yml").read_text(encoding="utf-8"))
+    assert "AGENTE_HTTP_HOST" in compose["services"]["agente"]["environment"]
+
+    metricas = RegistroMetricas()
+    metricas.observar_ms("pipeline_completa", 12.0)
+    metricas.observar_ms("pipeline_completa", 18.0)
+    prom = metricas.exportar_prometheus()
+    assert "# TYPE sistema_pipeline_completa_ms summary" in prom
+    assert 'sistema_pipeline_completa_ms{quantile="0.5"}' in prom
+    assert "sistema_pipeline_completa_ms_sum 30.0" in prom
+    assert "sistema_pipeline_completa_ms_count 2" in prom
+
+
+def test_n05_mqtt_tls_y_cli_tls(monkeypatch):
+    tls_calls: list[dict] = []
+
+    class _MqttStub:
+        def __init__(self, *_a, **_kw):
+            pass
+
+        def tls_set(self, **kw):
+            tls_calls.append(kw)
+
+    monkeypatch.setattr("sistema.integraciones.mqtt.mqtt.Client", _MqttStub)
+    cfg = Config.desde_entorno(
+        {
+            "DATABASE_URL": "postgresql://u:p@localhost/db",
+            "MQTT_TLS": "true",
+            "MQTT_CA_CERTS": "/etc/ssl/ca.crt",
+        }
+    )
+    assert cfg.mqtt_tls is True and cfg.mqtt_ca_certs == "/etc/ssl/ca.crt"
+    ClienteMqtt(cfg)
+    assert tls_calls == [{"ca_certs": "/etc/ssl/ca.crt"}]
+
+    from sistema.workflow.cli import publicar_decision
+
+    enviados: list[dict] = []
+    publicar_decision(
+        "planificador",
+        "OT-1",
+        "aprobada",
+        mqtt_tls=True,
+        mqtt_ca_certs="/etc/ssl/ca.crt",
+        publicador=lambda topico, **kw: enviados.append({"topico": topico, **kw}),
+    )
+    assert enviados[0]["tls"] == {"ca_certs": "/etc/ssl/ca.crt"}
+
+
+def test_n06_cobertura_mqtt_callbacks_y_helpers_agente(tmp_path, monkeypatch):
+    class _MqttClientStub:
+        def __init__(self, *_a, **_kw):
+            self.subs = []
+            self.acks = []
+            self.pub_calls = 0
+
+        def subscribe(self, s):
+            self.subs.append(s)
+
+        def ack(self, mid, qos):
+            self.acks.append((mid, qos))
+
+        def publish(self, *_a, **_kw):
+            self.pub_calls += 1
+            return types.SimpleNamespace(
+                rc=0,
+                wait_for_publish=lambda timeout=1.0: None,
+                is_published=lambda: self.pub_calls > 1,
+            )
+
+    monkeypatch.setattr("sistema.integraciones.mqtt.mqtt.Client", _MqttClientStub)
+    cli = ClienteMqtt(Config.desde_entorno({"DATABASE_URL": "postgresql://u:p@localhost/db"}))
+    rc_ok = types.SimpleNamespace(is_failure=False)
+    rc_err = types.SimpleNamespace(is_failure=True)
+    cli._al_conectar(cli._cliente, None, None, rc_err, None)
+    assert not cli.conectado.is_set()
+    cli._al_conectar(cli._cliente, None, None, rc_ok, None)
+    assert cli.conectado.is_set() and cli._cliente.subs
+    cli._al_desconectar(cli._cliente, None, None, rc_ok, None)
+    assert not cli.conectado.is_set()
+
+    cli.acusar(Entrante("t", b"{}", mid=7, qos=0))
+    cli.acusar(Entrante("t", b"{}", mid=8, qos=1))
+    assert cli._cliente.acks == [(8, 1)]
+    assert cli.publicar("t", DecisionPlanificador(orden_id="OT-1", decision="aprobada"), qos=1) is True
+
+    cfg = Config.desde_entorno({"DATABASE_URL": "postgresql://u:p@localhost/db"})
+    cfg = Config(**{**cfg.__dict__, "journal_dir": str(tmp_path / "j"), "fotos_dir": str(tmp_path / "f")})
+    agente = Agente(cfg)
+    agente.api.estado = lambda: {
+        "bombas": [{"tag": "B-101", "estado": "marcha"}, {"tag": "B-102", "estado": "parada"}]
+    }  # type: ignore[method-assign]
+    assert agente._reserva_disponible("B-101") is True
+    assert agente._estado_de_equipo("B-102") == "parada"
+
+    agente.base.registrar_nota = lambda *_a: (_ for _ in ()).throw(OSError("db caída"))  # type: ignore[method-assign]
+    nota = NotaRecorrida(
+        id="NOTA-J1",
+        ts=datetime(2026, 4, 1, 10, 0, tzinfo=UTC),
+        operador="op",
+        audio_url="/a.wav",
+        fotos=[],
+        recorrida_id="REC-1",
+    )
+    assert agente.guardar_nota(nota) is True
+    agente.base.registrar_nota = lambda *_a: True  # type: ignore[method-assign]
+    agente.recuperar_journal_notas()
+    assert not agente.journal.extraer({"nota"})

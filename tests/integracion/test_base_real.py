@@ -238,3 +238,27 @@ def test_constraints_fk_y_check_en_esquema(base):
     base.registrar_nota(nota, datetime.now(UTC), "REC", "/a.wav", [])
     with pytest.raises(psycopg.errors.CheckViolation):
         base.guardar_foto(f"/media/fotos/{_id('F')}.jpg", nota, "estado_invalido", None, None, None, 0, None)
+
+
+def test_purga_nota_7_dias_no_borra_consumo_menor_a_30_dias(base):
+    nota = _id("NOTA-RET")
+    base.registrar_nota(nota, datetime.now(UTC), "REC", "/a.wav", [])
+    base.registrar_consumo(
+        {
+            "nota_id": nota,
+            "carril": "completa",
+            "pasos": 2,
+            "tokens_in": 10,
+            "tokens_out": 5,
+            "ms": 100,
+            "corte": None,
+        }
+    )
+    base.ejecutar("UPDATE nota SET recibida_en = now() - interval '10 days' WHERE nota_id = %s", (nota,))
+    base.ejecutar("UPDATE consumo SET ts = now() - interval '10 days' WHERE nota_id = %s", (nota,))
+
+    borradas = base.purgar()
+
+    assert borradas["nota"] >= 1
+    assert base.ejecutar("SELECT 1 FROM nota WHERE nota_id = %s", (nota,)) == []
+    assert len(base.ejecutar("SELECT 1 FROM consumo WHERE nota_id = %s", (nota,))) == 1
