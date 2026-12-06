@@ -40,10 +40,10 @@ jobs:
         run: bandit -r src asr emb -ll -q
 
       - name: Detección de secretos
-        run: detect-secrets scan --exclude-files '(docs/resultados/.*|.*\.Dockerfile|requirements\.lock)' > /tmp/secrets.json && python -c "import json,sys; d=json.load(open('/tmp/secrets.json')); sys.exit(1 if d['results'] else 0)"
+        run: detect-secrets scan --exclude-files '(docs[\\/]resultados[\\/].*|.*\.Dockerfile|requirements\.lock)' > /tmp/secrets.json && python -c "import json,sys; d=json.load(open('/tmp/secrets.json')); sys.exit(1 if d['results'] else 0)"
 
       - name: Auditoría de vulnerabilidades en dependencias (pip-audit)
-        run: pip-audit --progress-spinner off
+        run: pip-audit -r requirements.lock --no-deps --progress-spinner off
 
       - name: Pruebas unitarias, contrato e infraestructura
         run: pytest tests/unit tests/infra tests/test_contrato_importa.py tests/test_bloquear_privados.py -q
@@ -85,4 +85,5 @@ jobs:
       - name: Pruebas de integración contra PostgreSQL + pgvector
         env:
           DATABASE_URL: postgresql://sistema:sistema_ci_test_only@localhost:5432/sistema  # pragma: allowlist secret
+          PYTHONPATH: src:tests/unit
         run: pytest -m integracion tests/integracion/test_base_real.py -q
