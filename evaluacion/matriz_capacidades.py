@@ -239,6 +239,7 @@ def evaluar(
     cliente_gemini: ClienteGemini | None,
     api_key: str,
     voces_dir: Path | None,
+    fotos_dir: Path | None = None,
 ) -> dict:
     filas: list[FilaMatriz] = []
     materiales = cargar_materiales()
@@ -341,7 +342,7 @@ def evaluar(
             },
             "required": ["filas"],
         }
-        ac_c, lat_c, tin_c, tout_c = 0, [], [], []
+        ac_c, lat_c, tin_c, tout_c, errores_ext = 0, [], [], [], 0
         for c in casos_ext:
             try:
                 r = _generar_con_reintento(
@@ -375,32 +376,30 @@ def evaluar(
                 )
                 ac_c += int(ok)
             except ErrorGemini:
-                pass
-        if lat_c:
-            filas.append(
-                FilaMatriz(
-                    tarea="extraccion",
-                    modelo="gemini-3.5-flash-lite",
-                    entorno="nube (google)",
-                    casos=len(lat_c),
-                    aciertos=ac_c,
-                    acierto_pct=round(ac_c / len(lat_c) * 100.0, 1),
-                    latencia_p50_ms=round(statistics.median(lat_c), 1),
-                    latencia_p95_ms=round(_p95(lat_c), 1),
-                    tokens_in_medio=round(statistics.mean(tin_c), 1),
-                    tokens_out_medio=round(statistics.mean(tout_c), 1),
-                    costo_por_llamada_usd=round(
-                        calcular_costo_usd(
-                            "gemini-3.5-flash-lite",
-                            round(statistics.mean(tin_c)),
-                            round(statistics.mean(tout_c)),
-                        ),
-                        8,
-                    ),
-                    memoria_mb=0,
-                    nota="Descartada para camino normal: requiere enlace",
-                )
+                errores_ext += 1
+        total_ext = len(casos_ext)
+        tin_m = statistics.mean(tin_c) if tin_c else 0.0
+        tout_m = statistics.mean(tout_c) if tout_c else 0.0
+        filas.append(
+            FilaMatriz(
+                tarea="extraccion",
+                modelo="gemini-3.5-flash-lite",
+                entorno="nube (google)",
+                casos=total_ext,
+                aciertos=ac_c,
+                acierto_pct=round(ac_c / total_ext * 100.0, 1) if total_ext else 0.0,
+                latencia_p50_ms=round(statistics.median(lat_c), 1) if lat_c else 0.0,
+                latencia_p95_ms=round(_p95(lat_c), 1) if lat_c else 0.0,
+                tokens_in_medio=round(tin_m, 1),
+                tokens_out_medio=round(tout_m, 1),
+                costo_por_llamada_usd=round(
+                    calcular_costo_usd("gemini-3.5-flash-lite", round(tin_m), round(tout_m)),
+                    8,
+                ),
+                memoria_mb=0,
+                nota=f"Descartada para camino normal: requiere enlace (errores_api={errores_ext})",
             )
+        )
 
     # 3. Interpretación de respuestas
     casos_resp = dataset["respuestas"]
@@ -409,8 +408,7 @@ def evaluar(
         t0 = time.monotonic()
         it = interpretar(c["texto"], catalogo)
         lat_r.append((time.monotonic() - t0) * 1000.0)
-        esperado_tipo = "confirma" if c["esperado"] == "confirma" else "corrige"
-        ok = (it.tipo == esperado_tipo) or (c["esperado"] == "corrige" and it.tipo in {"corrige", "equipo"})
+        ok = it.tipo == c["esperado"]
         ac_r += int(ok)
     filas.append(
         FilaMatriz(
@@ -432,10 +430,10 @@ def evaluar(
     if cliente_gemini is not None:
         schema_resp = {
             "type": "object",
-            "properties": {"tipo": {"type": "string", "enum": ["confirma", "corrige"]}},
+            "properties": {"tipo": {"type": "string", "enum": ["confirma", "corrige", "equipo"]}},
             "required": ["tipo"],
         }
-        ac_c, lat_c, tin_c, tout_c = 0, [], [], []
+        ac_c, lat_c, tin_c, tout_c, errores_resp = 0, [], [], [], 0
         for c in casos_resp:
             try:
                 r = _generar_con_reintento(
@@ -443,39 +441,37 @@ def evaluar(
                     "gemini-3.5-flash-lite",
                     f"Respuesta del operador: {c['texto']}",
                     schema_resp,
-                    system_instruction="Clasificá la respuesta del operador en 'confirma' o 'corrige'.",
+                    system_instruction="Clasificá la respuesta del operador en 'confirma', 'corrige' o 'equipo'.",
                 )
                 lat_c.append(float(r.ms))
                 tin_c.append(r.tokens_in)
                 tout_c.append(r.tokens_out)
                 ac_c += int(r.datos_json.get("tipo") == c["esperado"])
             except ErrorGemini:
-                pass
-        if lat_c:
-            filas.append(
-                FilaMatriz(
-                    tarea="respuestas",
-                    modelo="gemini-3.5-flash-lite",
-                    entorno="nube (google)",
-                    casos=len(lat_c),
-                    aciertos=ac_c,
-                    acierto_pct=round(ac_c / len(lat_c) * 100.0, 1),
-                    latencia_p50_ms=round(statistics.median(lat_c), 1),
-                    latencia_p95_ms=round(_p95(lat_c), 1),
-                    tokens_in_medio=round(statistics.mean(tin_c), 1),
-                    tokens_out_medio=round(statistics.mean(tout_c), 1),
-                    costo_por_llamada_usd=round(
-                        calcular_costo_usd(
-                            "gemini-3.5-flash-lite",
-                            round(statistics.mean(tin_c)),
-                            round(statistics.mean(tout_c)),
-                        ),
-                        8,
-                    ),
-                    memoria_mb=0,
-                    nota="Innecesaria: el intérprete local logra 100% sin costo",
-                )
+                errores_resp += 1
+        total_resp = len(casos_resp)
+        tin_m = statistics.mean(tin_c) if tin_c else 0.0
+        tout_m = statistics.mean(tout_c) if tout_c else 0.0
+        filas.append(
+            FilaMatriz(
+                tarea="respuestas",
+                modelo="gemini-3.5-flash-lite",
+                entorno="nube (google)",
+                casos=total_resp,
+                aciertos=ac_c,
+                acierto_pct=round(ac_c / total_resp * 100.0, 1) if total_resp else 0.0,
+                latencia_p50_ms=round(statistics.median(lat_c), 1) if lat_c else 0.0,
+                latencia_p95_ms=round(_p95(lat_c), 1) if lat_c else 0.0,
+                tokens_in_medio=round(tin_m, 1),
+                tokens_out_medio=round(tout_m, 1),
+                costo_por_llamada_usd=round(
+                    calcular_costo_usd("gemini-3.5-flash-lite", round(tin_m), round(tout_m)),
+                    8,
+                ),
+                memoria_mb=0,
+                nota=f"Innecesaria: el intérprete local logra 100% sin costo (errores_api={errores_resp})",
             )
+        )
 
     # 4. Alerta de seguridad S1-S4
     casos_alerta = dataset["alerta"]
@@ -547,7 +543,7 @@ def evaluar(
     costo_analisis_lite_usd = 0.0
     if cliente_gemini is not None:
         for modelo_cloud in ("gemini-3.5-flash-lite", "gemini-3.5-flash"):
-            ac_c, lat_c, tin_c, tout_c = 0, [], [], []
+            ac_c, lat_c, tin_c, tout_c, errores_an = 0, [], [], [], 0
             for c, _ev_raw, ev_comp in evidencias_por_caso:
                 validas = sorted(
                     {t["codigo"] for t in cat_dict["estandar"] if c["equipo"] in t.get("equipos", [])}
@@ -576,34 +572,35 @@ def evaluar(
                     tareas_c = r.datos_json.get("tareas_sugeridas", [])
                     ac_c += int(any(t in c["tareas_aceptadas"] for t in tareas_c))
                 except ErrorGemini:
-                    pass
-            if lat_c:
-                costo_med = calcular_costo_usd(
-                    modelo_cloud, round(statistics.mean(tin_c)), round(statistics.mean(tout_c))
+                    errores_an += 1
+            total_an = len(evidencias_por_caso)
+            tin_m = statistics.mean(tin_c) if tin_c else 0.0
+            tout_m = statistics.mean(tout_c) if tout_c else 0.0
+            costo_med = calcular_costo_usd(modelo_cloud, round(tin_m), round(tout_m))
+            if modelo_cloud == "gemini-3.5-flash-lite":
+                costo_analisis_lite_usd = costo_med
+            nota_base = (
+                "Primario nube"
+                if modelo_cloud == "gemini-3.5-flash-lite"
+                else "Escalamiento ante baja confianza"
+            )
+            filas.append(
+                FilaMatriz(
+                    tarea="analisis",
+                    modelo=modelo_cloud,
+                    entorno="nube (google)",
+                    casos=total_an,
+                    aciertos=ac_c,
+                    acierto_pct=round(ac_c / total_an * 100.0, 1) if total_an else 0.0,
+                    latencia_p50_ms=round(statistics.median(lat_c), 1) if lat_c else 0.0,
+                    latencia_p95_ms=round(_p95(lat_c), 1) if lat_c else 0.0,
+                    tokens_in_medio=round(tin_m, 1),
+                    tokens_out_medio=round(tout_m, 1),
+                    costo_por_llamada_usd=round(costo_med, 8),
+                    memoria_mb=0,
+                    nota=f"{nota_base} (errores_api={errores_an})",
                 )
-                if modelo_cloud == "gemini-3.5-flash-lite":
-                    costo_analisis_lite_usd = costo_med
-                filas.append(
-                    FilaMatriz(
-                        tarea="analisis",
-                        modelo=modelo_cloud,
-                        entorno="nube (google)",
-                        casos=len(lat_c),
-                        aciertos=ac_c,
-                        acierto_pct=round(ac_c / len(lat_c) * 100.0, 1),
-                        latencia_p50_ms=round(statistics.median(lat_c), 1),
-                        latencia_p95_ms=round(_p95(lat_c), 1),
-                        tokens_in_medio=round(statistics.mean(tin_c), 1),
-                        tokens_out_medio=round(statistics.mean(tout_c), 1),
-                        costo_por_llamada_usd=round(costo_med, 8),
-                        memoria_mb=0,
-                        nota=(
-                            "Primario nube"
-                            if modelo_cloud == "gemini-3.5-flash-lite"
-                            else "Escalamiento ante baja confianza"
-                        ),
-                    )
-                )
+            )
 
     # 6. Visión de fotos
     casos_vis = dataset["vision"]
@@ -625,19 +622,36 @@ def evaluar(
         )
     )
     costo_vision_lite_usd = 0.0
+    tipo_muestra_vision = "no_evaluado"
     if cliente_gemini is not None:
-        ac_v, lat_v, tin_v, tout_v = 0, [], [], []
+        ac_v, lat_v, tin_v, tout_v, errores_vis = 0, [], [], [], 0
+        uso_fotos_reales = False
         for c in casos_vis:
-            img = _imagen_muestra_png(c["categoria"], c["titulo"])
+            img: bytes | None = None
+            mime_img = "image/png"
+            if fotos_dir is not None:
+                for ext in (".jpg", ".jpeg", ".png", ".webp"):
+                    cand = fotos_dir / f"{c['id']}{ext}"
+                    if cand.exists():
+                        img = cand.read_bytes()
+                        mime_img = (
+                            "image/png"
+                            if ext == ".png"
+                            else ("image/webp" if ext == ".webp" else "image/jpeg")
+                        )
+                        uso_fotos_reales = True
+                        break
+            if img is None:
+                img = _imagen_muestra_png(c["categoria"], c["titulo"])
             try:
                 r = _generar_con_reintento(
                     cliente_gemini,
                     "gemini-3.5-flash-lite",
-                    f"Analizá esta imagen de inspección ({c['titulo']}).",
+                    "Analizá esta imagen de inspección industrial de la planta de inyección.",
                     _SCHEMA_VISION,
                     system_instruction=_SYSTEM_VISION,
                     imagen=img,
-                    mime_type="image/png",
+                    mime_type=mime_img,
                 )
                 lat_v.append(float(r.ms))
                 tin_v.append(r.tokens_in)
@@ -645,28 +659,29 @@ def evaluar(
                 sev = str(r.datos_json.get("severidad", "")).lower()
                 ac_v += int(sev in c["severidades_aceptadas"])
             except ErrorGemini:
-                pass
-        if lat_v:
-            costo_vision_lite_usd = calcular_costo_usd(
-                "gemini-3.5-flash-lite", round(statistics.mean(tin_v)), round(statistics.mean(tout_v))
+                errores_vis += 1
+        tipo_muestra_vision = "fotos_reales" if uso_fotos_reales else "sintetico_solo_plumbing"
+        total_vis = len(casos_vis)
+        tin_m = statistics.mean(tin_v) if tin_v else 0.0
+        tout_m = statistics.mean(tout_v) if tout_v else 0.0
+        costo_vision_lite_usd = calcular_costo_usd("gemini-3.5-flash-lite", round(tin_m), round(tout_m))
+        filas.append(
+            FilaMatriz(
+                tarea="vision",
+                modelo="gemini-3.5-flash-lite",
+                entorno="nube (google)",
+                casos=total_vis,
+                aciertos=ac_v,
+                acierto_pct=round(ac_v / total_vis * 100.0, 1) if total_vis else 0.0,
+                latencia_p50_ms=round(statistics.median(lat_v), 1) if lat_v else 0.0,
+                latencia_p95_ms=round(_p95(lat_v), 1) if lat_v else 0.0,
+                tokens_in_medio=round(tin_m, 1),
+                tokens_out_medio=round(tout_m, 1),
+                costo_por_llamada_usd=round(costo_vision_lite_usd, 8),
+                memoria_mb=0,
+                nota=f"Multimodal nube ({tipo_muestra_vision}; errores_api={errores_vis})",
             )
-            filas.append(
-                FilaMatriz(
-                    tarea="vision",
-                    modelo="gemini-3.5-flash-lite",
-                    entorno="nube (google)",
-                    casos=len(lat_v),
-                    aciertos=ac_v,
-                    acierto_pct=round(ac_v / len(lat_v) * 100.0, 1),
-                    latencia_p50_ms=round(statistics.median(lat_v), 1),
-                    latencia_p95_ms=round(_p95(lat_v), 1),
-                    tokens_in_medio=round(statistics.mean(tin_v), 1),
-                    tokens_out_medio=round(statistics.mean(tout_v), 1),
-                    costo_por_llamada_usd=round(costo_vision_lite_usd, 8),
-                    memoria_mb=0,
-                    nota="Multimodal nube con caché por sha256",
-                )
-            )
+        )
 
     # 7. Cierre de órdenes
     casos_cie = dataset["cierre"]
@@ -740,6 +755,7 @@ def evaluar(
 
     return {
         "fecha": datetime.now(UTC).isoformat(timespec="seconds"),
+        "tipo_muestra_vision": tipo_muestra_vision,
         "reduccion_contexto_rag_pct": round(statistics.mean(reducciones_pct), 2) if reducciones_pct else 0.0,
         "filas": [f.__dict__ for f in filas],
         "costos": {
@@ -755,6 +771,8 @@ def render_markdown(res: dict) -> str:
         "# Matriz de capacidades (Módulos 4.1, 4.2) y costos (Módulo 4.4)",
         "",
         f"Generado: `{res['fecha']}`",
+        f"Muestra de visión: `{res.get('tipo_muestra_vision', 'no_evaluado')}` "
+        "(si es `sintetico_solo_plumbing`, solo verifica integración de API/esquema, no precisión visual real).",
         "",
         "| Tarea | Modelo | Entorno | Casos | Acierto | Latencia p50 | Latencia p95 | Tokens in/out | Costo/llamada (USD) | RAM (MB) | Nota |",
         "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|",
@@ -798,6 +816,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dataset", type=Path, default=RAIZ / "evaluacion" / "datasets" / "tareas_tp3.json")
     ap.add_argument("--voces", type=Path, default=None)
+    ap.add_argument("--fotos-dir", type=Path, default=None)
     ap.add_argument(
         "--salida-json", type=Path, default=RAIZ / "evaluacion" / "corridas" / "matriz_capacidades.json"
     )
@@ -809,7 +828,7 @@ def main() -> None:
     api_key = (os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY") or "").strip()
     cliente = ClienteGemini(api_key, timeout_s=25.0) if api_key else None
     try:
-        res = evaluar(dataset, catalogo, cliente, api_key, a.voces)
+        res = evaluar(dataset, catalogo, cliente, api_key, a.voces, fotos_dir=a.fotos_dir)
     finally:
         if cliente is not None:
             cliente.close()

@@ -65,7 +65,7 @@
     {"id": "RESP-01", "texto": "Sí, confirmo.", "esperado": "confirma"},
     {"id": "RESP-02", "texto": "Correcto, dale.", "esperado": "confirma"},
     {"id": "RESP-03", "texto": "No, la uno estaba en ciento catorce kilos, no en ciento doce.", "esperado": "corrige"},
-    {"id": "RESP-04", "texto": "Era la dos.", "esperado": "corrige"},
+    {"id": "RESP-04", "texto": "Era la dos.", "esperado": "equipo"},
     {"id": "RESP-05", "texto": "No, el filtro A estaba en uno coma ocho kilos, no en dieciocho.", "esperado": "corrige"},
     {"id": "RESP-06", "texto": "No, la dos estaba en mil seiscientos veinte psi, no en mil seiscientos cuarenta.", "esperado": "corrige"},
     {"id": "RESP-07", "texto": "Está bien, confirmo.", "esperado": "confirma"},
@@ -95,37 +95,37 @@
     {
       "id": "AN-02",
       "equipo": "B-102",
-      "resumen": "La bomba B-102 hace golpeteo metálico y pulsaciones (falla F02 de válvulas)",
+      "resumen": "La bomba B-102 hace golpeteo metálico y pulsaciones en descarga",
       "tareas_aceptadas": ["T-B-VAL"]
     },
     {
       "id": "AN-03",
       "equipo": "B-103",
-      "resumen": "Correas flojas con chirrido al arranque en bomba B-103 (F05)",
+      "resumen": "Correas flojas con chirrido al arranque en bomba B-103",
       "tareas_aceptadas": ["T-B-COR"]
     },
     {
       "id": "AN-04",
       "equipo": "F-201B",
-      "resumen": "Presión diferencial alta (1.8 kg/cm2) en filtro F-201B por colmatación de cartuchos (F07)",
+      "resumen": "Presión diferencial alta (1.8 kg/cm2) en filtro F-201B por colmatación de cartuchos",
       "tareas_aceptadas": ["T-F-CAR"]
     },
     {
       "id": "AN-05",
       "equipo": "B-101",
-      "resumen": "Temperatura alta del rodamiento (94 degC) y ruido de cojinete en B-101 (F03)",
+      "resumen": "Temperatura alta del rodamiento (94 degC) y ruido de cojinete en B-101",
       "tareas_aceptadas": ["T-B-ROD", "I-VIB"]
     },
     {
       "id": "AN-06",
       "equipo": "B-102",
-      "resumen": "Nivel de aceite bajo en el visor de bomba B-102 (F04)",
+      "resumen": "Nivel de aceite bajo en el visor de bomba B-102",
       "tareas_aceptadas": ["T-B-ACE"]
     },
     {
       "id": "AN-07",
       "equipo": "B-101",
-      "resumen": "Desalineación detectada en acople elastómero de bomba B-101 (F06)",
+      "resumen": "Desalineación detectada en acople elastómero de bomba B-101",
       "tareas_aceptadas": ["T-B-ALI", "I-VIB"]
     },
     {
