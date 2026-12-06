@@ -1,24 +1,28 @@
 {
   "modo": "completa",
-  "generado": "2026-12-05T23:14:06.369074+00:00",
+  "generado": "2026-12-06T00:05:27.269432+00:00",
   "umbral_minimo": 0.9,
   "aprobado": true,
   "partes_verdad": {
-    "corrida": "Tupac-Flores-tp3-verificacion",
+    "corrida": "Tupac-Flores-entrega-final",
     "escenarios": [
+      "ataque",
+      "contratista",
       "fuga-sin-enlace",
+      "libre",
+      "martes-tranquilo",
       "sin-luz",
       "tormenta-perfecta"
     ],
-    "notas": 27,
-    "con_parte_esperado": 26,
+    "notas": 86,
+    "con_parte_esperado": 83,
     "acierto_fila": 1.0,
     "acierto_valor": 1.0,
     "falsos_negativos_seguridad": [],
     "falsos_positivos_seguridad": [],
     "latencia_alerta_p50_s": 4.02,
     "latencia_alerta_max_s": 4.02,
-    "latencia_borrador_p50_s": 10.3
+    "latencia_borrador_p50_s": 8.27
   },
   "rag": {
     "preguntas": 71,
@@ -28,8 +32,8 @@
     "rev_c_antes_que_d": 0,
     "latencia": {
       "n": 71,
-      "p50_ms": 0.319,
-      "p95_ms": 0.407
+      "p50_ms": 0.317,
+      "p95_ms": 0.408
     },
     "costo_usd": 0.0
   },
@@ -45,7 +49,7 @@
     "latencia": {
       "n": 243,
       "p50_ms": 0.002,
-      "p95_ms": 0.025
+      "p95_ms": 0.024
     },
     "costo_usd": 0.0
   },
@@ -56,8 +60,8 @@
     "errores": [],
     "latencia": {
       "n": 12,
-      "p50_ms": 0.01,
-      "p95_ms": 0.03
+      "p50_ms": 0.011,
+      "p95_ms": 0.037
     },
     "costo_usd": 0.0
   },
@@ -69,8 +73,8 @@
         "acierto": 1.0,
         "latencia": {
           "n": 8,
-          "p50_ms": 5.016,
-          "p95_ms": 11.938
+          "p50_ms": 4.828,
+          "p95_ms": 9.227
         }
       },
       "respuestas": {
@@ -79,8 +83,8 @@
         "acierto": 0.9,
         "latencia": {
           "n": 10,
-          "p50_ms": 0.188,
-          "p95_ms": 0.702
+          "p50_ms": 0.185,
+          "p95_ms": 0.698
         }
       },
       "alerta_seguridad": {
@@ -89,8 +93,8 @@
         "acierto": 1.0,
         "latencia": {
           "n": 10,
-          "p50_ms": 0.876,
-          "p95_ms": 6.626
+          "p50_ms": 0.83,
+          "p95_ms": 6.436
         }
       },
       "analisis_rag": {
@@ -99,8 +103,8 @@
         "acierto": 1.0,
         "latencia": {
           "n": 8,
-          "p50_ms": 0.434,
-          "p95_ms": 0.679
+          "p50_ms": 0.419,
+          "p95_ms": 0.582
         }
       }
     },
@@ -109,8 +113,8 @@
     "acierto": 0.9722,
     "latencia": {
       "n": 36,
-      "p50_ms": 0.561,
-      "p95_ms": 6.626
+      "p50_ms": 0.472,
+      "p95_ms": 6.494
     },
     "costo_usd": 0.0
   },
@@ -120,8 +124,8 @@
     "acierto": 1.0,
     "latencia": {
       "n": 3,
-      "p50_ms": 2.535,
-      "p95_ms": 6.837
+      "p50_ms": 4.229,
+      "p95_ms": 6.686
     },
     "costo_usd": 0.0
   },

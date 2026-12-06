@@ -119,21 +119,21 @@ La partición entre **PC de planta** y **nube** (`src/sistema/router.py`) priori
 
 | Componente | Dataset oficial / alcance | Resultado medido | Latencia p50 / p95 |
 |---|---|---:|---:|
-| Partes (extr. / resp. / S1–S4 / RAG) | `tareas_tp3.json` (`36` casos) | **97,2 %** (`35/36`) | 0,56 / 6,63 ms |
-| Clasificador historial (`clasificador_historial.py`) | `ordenes.json` vs `historial_verdad.json` (`243` órdenes) | **99,6 %** (ciego **`99,2 %`**, sin código **`99,2 %`**) | 0,002 / 0,025 ms |
-| Cierres contractuales | `cierres_ejemplo.json` (`12` cierres) | **100,0 %** (`12/12`) | 0,010 / 0,030 ms |
+| Partes (extr. / resp. / S1–S4 / RAG) | `tareas_tp3.json` (`36` casos) | **97,2 %** (`35/36`) | 0,47 / 6,49 ms |
+| Clasificador historial (`clasificador_historial.py`) | `ordenes.json` vs `historial_verdad.json` (`243` órdenes) | **99,6 %** (ciego **`99,2 %`**, sin código **`99,2 %`**) | 0,002 / 0,024 ms |
+| Cierres contractuales | `cierres_ejemplo.json` (`12` cierres) | **100,0 %** (`12/12`) | 0,011 / 0,037 ms |
 | Recuperación RAG (léxico filtrado) | `retrieval.json` (`71` preguntas) | MRR `0,6790` · hit@5 `85,9 %` · `Rev. C<D = 0` | 0,32 / 0,41 ms |
-| Seguridad prompt-injection | `ataque` + inyección indirecta (`3` casos) | **100,0 %** (`3/3`) | 2,54 / 6,84 ms |
+| Seguridad prompt-injection | `ataque` + inyección indirecta (`3` casos) | **100,0 %** (`3/3`) | 4,23 / 6,69 ms |
+| Partes vs. `/api/verdad` (`Tupac-Flores-entrega-final`) | 7 escenarios (`86` notas, `83` con parte) | **100,0 %** fila / **100,0 %** valor (`FN=0`, `FP=0`) | Alerta `4,02 s` p50 |
 | Suite reducida CI (`--reducida --umbral-minimo 0.90`) | `52` casos autocontenidos en repo | **98,1 %** (`APRUEBA`) | 0,01–2,48 ms |
 
 ### Mediciones de infraestructura y corrector oficial
 
 - **Hardware 4 CPU / 8 GB (`evaluacion/medicion_local.py`):** RAM total **4.206,2 MiB (4,11 GiB)** (`llm` 2.422,8 · `asr` 896,4 · `emb` 737,2 · `agente` 82,1 · `db` 67,7 MiB); `qwen3.5:2b-q4_K_M` **0,89 tok/s** generación / **36,85 tok/s** prompt; nota `asr` `completa` **4.213,3 ms** p50; arranque tras corte de luz **11,1 s**. Detalle: [docs/resultados/ejecucion_local_tp3.md](docs/resultados/ejecucion_local_tp3.md) y [docs/resultados/matriz_capacidades.md](docs/resultados/matriz_capacidades.md).
 - **Presupuesto proyectado (1.000 notas, 120 órdenes, 40 % con foto):** **`$0,0901 USD`** en arquitectura híbrida (`$0,0000` degradado offline; `$0,4416 USD` todo-nube).
-- **Corridas oficiales previas verificadas (`corregir.py`):**
-  - TP1 (`martes-tranquilo` + `fuga-sin-enlace`): **`88,8 / 100 · APRUEBA`** (`0` eliminatorias).
-  - TP2 (`tormenta-perfecta`, `sin-luz`, `contratista`, `fuga-sin-enlace`, `ataque`): **`93,9 / 100 · APRUEBA`** (`0` eliminatorias).
-  - TP3 (`tormenta-perfecta`, `fuga-sin-enlace`, `sin-luz`): **`95,5 / 100 · APRUEBA`** (`0` eliminatorias, `0` mensajes inválidos, `100 %` fila/valor contra `/api/verdad`, alerta `4,02 s`).
+- **Corrida oficial completa Entrega Final (7 escenarios con `corregir.py`, incluyendo `libre` 48 h):**
+  **`96,1 / 100 · APRUEBA`** (`89,34 / 93,0` puntos activos; **0 faltas eliminatorias**; `A1=100%`, `A2=78%`, `A3=82%`, `A4a=100%`, `A4b=100%`, `B1=100%`, `B2=100%`, `D1=100%`, `D2=100%`, `E1=100%`, `E2=100%`, `E3=100%`, `F1=100%`, `F2=100%`, `F3=100%`, `G1=100%`; `G2` y `G3` figuran `inactivo` en `rubrica.yaml`).
+  - Historial de entregas previas: TP1 `88,8 / 100`, TP2 (5 escenarios) `93,9 / 100`, TP3 (3 escenarios) `95,5 / 100`.
 
 ---
 
@@ -144,7 +144,6 @@ La partición entre **PC de planta** y **nube** (`src/sistema/router.py`) priori
 3. **Puerta interna D18 vs. rúbrica de seguridad:** bajo saturación extrema del carril `asr` (sin interrumpir transcripción en curso), p99 alcanzó `18,8 s` (incumple la meta interna de `15 s` aceptada el `09/11`), cumpliendo holgadamente el requisito de la rúbrica (`< 30 s`, nominal `4–5 s`).
 4. **LLM de respaldo local (`qwen3.5:2b-q4_K_M`):** en `0,75 CPU` acierta `~53 %` del valor exacto en notas deformadas y demora ~`28 s` p50; por diseño solo sugiere borradores filtrados por catálogo y **nunca** confirma partes ni decide aprobaciones.
 5. **Visión offline sin nube ni GPU:** al operar sin enlace ni GPU local, las fotos no pasan por un VLM pesado; el sistema conserva la imagen con `sha256`, aplica heurística estructural sobre hallazgos/texto y marca revisión humana pendiente.
-6. **Corrida completa de 7 escenarios post-cambios TP4:** los módulos 5.1–5.5 cuentan con suite unitaria, CI y `suite_evaluacion.py` verificadas tras las últimas ediciones; la re-ejecución completa de `corregir.py` (incluyendo `libre` 48 h) sobre la instancia Docker local requiere levantar Docker Desktop antes de generar el paquete final de entrega.
 
 ---
 

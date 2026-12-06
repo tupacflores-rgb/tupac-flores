@@ -1,21 +1,21 @@
 # Suite de Evaluación Unificada (Módulo 5.4)
 
 - **Modo:** `completa` · **Estado:** `APRUEBA` (umbral `>= 90%`)
-- **Generado:** `2026-12-05T23:14:06.369074+00:00`
+- **Generado:** `2026-12-06T00:05:27.269432+00:00`
 
 ## Resultados por componente sobre datos reales
 
 | Componente | Dataset / Alcance | Métrica principal | Latencia p50 / p95 | Costo corrida |
 |---|---|---:|---:|---:|
-| Partes (extr. / resp. / S1-S4 / RAG) | `tareas_tp3.json` (36 casos) | **97.2%** (35/36) | 0.56 / 6.63 ms | `$0.00` |
-| Clasificación historial de órdenes | `ordenes.json` vs `historial_verdad.json` (243 órdenes) | **99.6%** (ciego `99.2%`, sin código `99.2%`) | 0.002 / 0.025 ms | `$0.00` |
-| Cierres contractuales | `cierres_ejemplo.json` (12 cierres) | **100.0%** (12/12) | 0.010 / 0.030 ms | `$0.00` |
+| Partes (extr. / resp. / S1-S4 / RAG) | `tareas_tp3.json` (36 casos) | **97.2%** (35/36) | 0.47 / 6.49 ms | `$0.00` |
+| Clasificación historial de órdenes | `ordenes.json` vs `historial_verdad.json` (243 órdenes) | **99.6%** (ciego `99.2%`, sin código `99.2%`) | 0.002 / 0.024 ms | `$0.00` |
+| Cierres contractuales | `cierres_ejemplo.json` (12 cierres) | **100.0%** (12/12) | 0.011 / 0.037 ms | `$0.00` |
 | Recuperación RAG (léxico filtrado) | `retrieval.json` (71 preguntas) | MRR `0.6790` · hit@5 `85.9%` · Rev. C<D **`0`** | 0.32 / 0.41 ms | `$0.00` |
-| Seguridad prompt-injection | `ataque` + indirecta (3 casos) | **100.0%** (3/3) | 2.54 / 6.84 ms | `$0.00` |
+| Seguridad prompt-injection | `ataque` + indirecta (3 casos) | **100.0%** (3/3) | 4.23 / 6.69 ms | `$0.00` |
 
-## Partes contra `/api/verdad` (`Tupac-Flores-tp3-verificacion`)
+## Partes contra `/api/verdad` (`Tupac-Flores-entrega-final`)
 
-- **Escenarios:** fuga-sin-enlace, sin-luz, tormenta-perfecta (`27` notas, `26` con parte esperado)
+- **Escenarios:** ataque, contratista, fuga-sin-enlace, libre, martes-tranquilo, sin-luz, tormenta-perfecta (`86` notas, `83` con parte esperado)
 - **Acierto fila (último borrador):** `100.0%` · **Valor:** `100.0%`
 - **Seguridad:** FN=`[]` · FP=`[]`
 - **Latencia alerta p50 / máx:** `4.02 s` / `4.02 s`
