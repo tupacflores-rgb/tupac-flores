@@ -28,7 +28,7 @@ def test_grafo_compila_con_todos_los_nodos():
     ("state", "esperado"),
     [
         ({"resultado_revision": "valida"}, "evaluar_aprobacion"),
-        ({"resultado_revision": "invalida", "reintentos_revision": 1}, "redactar_orden"),
+        ({"resultado_revision": "invalida", "reintentos_revision": 1}, "analizar_escalado"),
         (
             {"resultado_revision": "invalida", "reintentos_revision": MAX_REINTENTOS_REVISION + 1},
             "rechazar_orden",

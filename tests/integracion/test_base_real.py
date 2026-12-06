@@ -14,6 +14,7 @@ import threading
 import uuid
 from datetime import UTC, datetime
 
+import psycopg
 import pytest
 
 from sistema.persistencia.base import Base
@@ -32,7 +33,8 @@ def base():
         b.ejecutar("SELECT 1")
     except Exception as e:  # sin base no hay prueba de integración
         pytest.skip(f"base no disponible: {e}")
-    return b
+    yield b
+    b.cerrar()
 
 
 def _id(prefijo):
@@ -72,6 +74,7 @@ def test_numero_habilita_es_secuencial_e_idempotente_por_orden(base):
 
 def test_registro_de_consumo(base):
     nota = _id("NOTA-C")
+    base.registrar_nota(nota, datetime.now(UTC), "REC", "/a.wav", [])
     base.registrar_consumo(
         {
             "nota_id": nota,
@@ -89,6 +92,7 @@ def test_registro_de_consumo(base):
 
 def test_dialogo_persistido_se_recupera_con_el_estado_exacto(base):
     nota = _id("NOTA-D")
+    base.registrar_nota(nota, datetime.now(UTC), "REC", "/a.wav", [])
     estado = {"nota_id": nota, "estado": "borrador", "borradores": 2, "filas": []}
     base.guardar_dialogo(nota, estado)
     assert base.cargar_dialogo(nota)["borradores"] == 2
@@ -154,6 +158,7 @@ def test_dialogo_con_la_base_real_sobrevive_a_un_reinicio_a_mitad_de_dialogo(bas
     reloj = RelojPlanta()
     reloj.fijar(ts)
     nota_id = _id("NOTA-R")
+    base.registrar_nota(nota_id, ts, "R", "/a.wav", [])
     nota = NotaRecorrida(id=nota_id, ts=ts, operador="x", audio_url="/a.wav", fotos=[], recorrida_id="R")
 
     s1 = Salida()
@@ -183,6 +188,7 @@ def test_dialogo_con_la_base_real_sobrevive_a_un_reinicio_a_mitad_de_dialogo(bas
 def test_fotos_pendientes_y_descargadas_se_persisten_y_la_pendiente_vuelve_a_la_cola(base):
     u1, u2 = f"/media/fotos/{_id('F')}.jpg", f"/media/fotos/{_id('F')}.jpg"
     nota = _id("NOTA-F")
+    base.registrar_nota(nota, datetime.now(UTC), "REC", "/a.wav", [u1, u2])
     base.guardar_foto(u1, nota, "pendiente", None, None, None, 1, "TimeoutError: sim")
     base.guardar_foto(u2, nota, "descargada", "ab" * 32, "/var/lib/sistema/fotos/ab/x.jpg", 1234, 1, None)
     pendientes = dict(base.fotos_pendientes())
@@ -193,3 +199,42 @@ def test_fotos_pendientes_y_descargadas_se_persisten_y_la_pendiente_vuelve_a_la_
     assert u1 not in dict(base.fotos_pendientes())
     estado, sha, ruta, tam = base.foto_por_url(u1)
     assert (estado, sha, tam) == ("descargada", "cd" * 32, 99)
+
+
+def test_orden_workflow_cola_sync_y_registro_decision(base):
+    oid_1, oid_2 = _id("OT-WF"), _id("OT-WF")
+    base.registrar_estado_orden(oid_1, "B-101", ["T-B-EMP"], "PendienteAprobacion")
+    assert base.orden_abierta_igual("B-101", ["T-B-EMP"], excluir_orden_id=oid_2) == oid_1
+    base.registrar_estado_orden(oid_1, "B-101", ["T-B-EMP"], "Certificada")
+    assert base.orden_abierta_igual("B-101", ["T-B-EMP"], excluir_orden_id=oid_2) is None
+
+    clave = _id("SYNC")
+    assert base.encolar_sincronizacion(clave, "vision_nube", {"url": "/media/fotos/x.jpg"}) is True
+    assert base.encolar_sincronizacion(clave, "vision_nube", {"url": "/media/fotos/x.jpg"}) is False
+    pend = [p for p in base.pendientes_sincronizacion() if p["clave"] == clave]
+    assert len(pend) == 1
+    base.marcar_sincronizada(pend[0]["id"])
+    assert not [p for p in base.pendientes_sincronizacion() if p["clave"] == clave]
+
+    cid = _id("CORR")
+    base.registrar_decision(
+        {
+            "correlation_id": cid,
+            "tarea": "analisis",
+            "destino": "local_codigo",
+            "modelo": "determinista+rag",
+            "resultado": {"ok": True},
+        }
+    )
+    leidas = base.consultar_decisiones(correlation_id=cid, tarea="analisis")
+    assert leidas and leidas[0]["resultado"] == {"ok": True}
+
+
+def test_constraints_fk_y_check_en_esquema(base):
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        base.guardar_dialogo(_id("NOTA-INEXISTENTE"), {"estado": "borrador"})
+
+    nota = _id("NOTA-CHK")
+    base.registrar_nota(nota, datetime.now(UTC), "REC", "/a.wav", [])
+    with pytest.raises(psycopg.errors.CheckViolation):
+        base.guardar_foto(f"/media/fotos/{_id('F')}.jpg", nota, "estado_invalido", None, None, None, 0, None)

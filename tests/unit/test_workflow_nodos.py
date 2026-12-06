@@ -519,3 +519,197 @@ def test_historial_error_red_degrada_seguro_sin_bloquear_grafo():
     assert resultado["orden"]["tareas"] == ["T-B-EMP"]
     assert resultado["revision"]["valida"] is True
     assert resultado["evaluacion_aprobacion"]["aprobada"] is True
+
+
+def test_certificacion_unificada_excluye_repuesto_planta_y_aplica_lista_2024():
+    orden_25 = OrdenSistema(
+        id="OT-25-0119",
+        ts=datetime(2025, 3, 1, 10, 0, tzinfo=UTC),
+        estado=EstadoOrden.ejecutada,
+        equipo="B-101",
+        evento_ids=["EV-1"],
+        tareas=["T-B-ALI"],
+        detiene_equipo=False,
+        reduce_inyeccion=False,
+        ejecutor="Servipat",
+        repuestos=[Repuesto(codigo="ACO-ELAST-90", cantidad=1)],
+    )
+    cierre_25 = CierreValidado(
+        id="NC-1",
+        orden_id="OT-25-0119",
+        tecnico="T",
+        empresa="Servipat",
+        transcripcion="T-B-ALI",
+        tareas_realizadas=["T-B-ALI"],
+        repuestos_usados=[],
+    )
+    inv = {
+        "repuestos": [
+            {"codigo": "ACO-ELAST-90", "costo_usd": 150, "stock": {"yacimiento": 1}},
+        ]
+    }
+    monto_25 = calcular_monto_habilita(orden_25, cierre_25, None, inv)
+    assert monto_25 == Decimal("780.00")
+
+    orden_24 = OrdenSistema(
+        id="OT-24-0009",
+        ts=datetime(2024, 11, 20, 10, 0, tzinfo=UTC),
+        estado=EstadoOrden.ejecutada,
+        equipo="B-102",
+        evento_ids=["EV-2"],
+        tareas=["T-B-ROD"],
+        detiene_equipo=True,
+        reduce_inyeccion=False,
+        ejecutor="Servipat",
+        repuestos=[],
+    )
+    cierre_24 = CierreValidado(
+        id="NC-2",
+        orden_id="OT-24-0009",
+        tecnico="T",
+        empresa="Servipat",
+        transcripcion="T-B-ROD",
+        tareas_realizadas=["T-B-ROD"],
+        repuestos_usados=[],
+    )
+    monto_24 = calcular_monto_habilita(orden_24, cierre_24, None, {"repuestos": []})
+    assert monto_24 == Decimal("980.00")
+
+
+def test_enriquecer_con_historial_usa_clasificador_para_bombas_genericas():
+    def historial_b102(equipo: str):
+        return [
+            {
+                "id": "OT-25-0901",
+                "equipo": equipo,
+                "tareas": ["T-B-EMP"],
+                "aviso": "F01 goteo por sello",
+                "trabajo_realizado": "cambio empaquetadura",
+            },
+            {
+                "id": "OT-25-0902",
+                "equipo": equipo,
+                "tareas": ["T-B-VAL"],
+                "aviso": "F02 golpeteo en valvulas",
+                "trabajo_realizado": "cambio kit",
+            },
+        ]
+
+    grafo = construir_grafo(
+        checkpointer=MemorySaver(),
+        materiales=cargar_materiales(),
+        recuperador=Recuperador(cargar(DOCUMENTOS)),
+        obtener_historial_ordenes=historial_b102,
+    )
+    res_b102 = grafo.invoke(
+        {
+            "evento": {
+                "id": "EV-HIST-B102",
+                "equipo": "B-102",
+                "resumen": "B-102: goteo de empaquetadura en la bomba dos",
+            },
+            "reserva_disponible": True,
+        },
+        config={"configurable": {"thread_id": "OT-EV-HIST-B102"}},
+    )
+    assert any("émbolo rayado" in c["descripcion"].lower() for c in res_b102["analisis"]["causas"])
+
+    res_b103 = grafo.invoke(
+        {
+            "evento": {
+                "id": "EV-HIST-B103",
+                "equipo": "B-103",
+                "resumen": "B-103: vibracion en bomba tres sin detalle adicional",
+            },
+            "reserva_disponible": True,
+        },
+        config={"configurable": {"thread_id": "OT-EV-HIST-B103"}},
+    )
+    assert any("desalineación" in c["descripcion"].lower() for c in res_b103["analisis"]["causas"])
+
+
+def test_reloj_simulado_ahora_fn_sella_orden_y_habilita():
+    reloj_2024 = datetime(2024, 6, 15, 14, 30, tzinfo=UTC)
+    anios_recibidos: list[int] = []
+
+    def asignar_habilita(orden_id: str, anio: int) -> str:
+        anios_recibidos.append(anio)
+        return f"HAB-{anio}-0001"
+
+    emisiones: list[OrdenSistema] = []
+
+    class _SalidaMem:
+        def emitir(self, _id, _topico, modelo) -> bool:
+            emisiones.append(modelo)
+            return True
+
+    grafo = construir_grafo(
+        checkpointer=MemorySaver(),
+        salida=_SalidaMem(),
+        materiales=cargar_materiales(),
+        recuperador=Recuperador(cargar(DOCUMENTOS)),
+        asignar_numero_habilita=asignar_habilita,
+        ahora_fn=lambda: reloj_2024,
+    )
+    res = grafo.invoke(
+        {
+            "evento": {
+                "id": "EV-CLK-2024",
+                "ts": reloj_2024.isoformat(),
+                "equipo": "B-101",
+                "resumen": "B-101: goteo de empaquetadura",
+            },
+            "reserva_disponible": True,
+        },
+        config={"configurable": {"thread_id": "OT-EV-CLK-2024"}},
+    )
+    assert res["orden_sistema"]["ts"].startswith("2024-06-15")
+    assert emisiones and emisiones[0].ts.year == 2024
+
+
+def test_reintento_revision_vuelve_a_analizar_escalado_y_corrige_cita():
+    intentos = {"n": 0}
+    rec = Recuperador(cargar(DOCUMENTOS))
+
+    def analizador_recupera_en_segundo_intento(_evento, evidencia):
+        intentos["n"] += 1
+        if intentos["n"] == 1:
+            return {
+                "causas": [{"descripcion": "Cita alucinada", "cita": "DOC-INEXISTENTE", "evidencia": "x"}],
+                "tareas_sugeridas": ["T-B-EMP"],
+                "citas": ["DOC-INEXISTENTE"],
+            }
+        cita_real = str(evidencia[0]["cita"])
+        return {
+            "causas": [
+                {
+                    "descripcion": "Empaquetadura dañada",
+                    "cita": cita_real,
+                    "evidencia": str(evidencia[0]["texto"]),
+                }
+            ],
+            "tareas_sugeridas": ["T-B-EMP"],
+            "citas": [cita_real],
+        }
+
+    grafo = construir_grafo(
+        checkpointer=MemorySaver(),
+        materiales=cargar_materiales(),
+        recuperador=rec,
+        analizador=analizador_recupera_en_segundo_intento,
+    )
+    res = grafo.invoke(
+        {
+            "evento": {
+                "id": "EV-RETRY-ANALISIS",
+                "equipo": "B-101",
+                "resumen": "B-101: goteo en empaquetadura",
+            },
+            "reserva_disponible": True,
+        },
+        config={"configurable": {"thread_id": "OT-EV-RETRY-ANALISIS"}},
+    )
+    assert intentos["n"] == 2
+    assert res["reintentos_revision"] == 1
+    assert res["revision"]["valida"] is True
+    assert res["evaluacion_aprobacion"]["aprobada"] is True

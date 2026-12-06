@@ -133,3 +133,16 @@ def test_llm_con_cuota_propia_ollama_fijado_y_sin_descargas_en_runtime():
 def test_la_suma_exacta_de_la_planta_con_llm_es_4_cpu_y_7_5_gb():
     assert sum(float(_limites(s)["cpus"]) for s in SERVICIOS.values()) == 4.0
     assert sum(_memoria_gb(_limites(s)["memory"]) for s in SERVICIOS.values()) == 7.5
+
+
+def test_agente_tiene_healthcheck_y_llm_es_no_root():
+    hc = SERVICIOS["agente"].get("healthcheck")
+    assert hc is not None and "localhost:8080/salud" in " ".join(hc["test"])
+    llm_df = (RAIZ / "docker" / "llm.Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r"^USER\s+ollama\b", llm_df, re.M)
+
+
+def test_compose_prod_override_es_yaml_valido():
+    prod = yaml.safe_load((RAIZ / "docker" / "compose.prod.yml").read_text(encoding="utf-8"))
+    assert "services" in prod and "agente" in prod["services"]
+    assert "no-new-privileges:true" in prod["services"]["agente"].get("security_opt", [])
