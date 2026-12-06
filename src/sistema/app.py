@@ -53,6 +53,7 @@ from .dominio.rango import RangoHistorico
 from .dominio.tendencia import Tendencia
 from .estado import EstadoCompartido, RelojPlanta
 from .fotos import Fotos
+from .herramientas.catalogo import cargar_materiales
 from .integraciones.asr import ClienteAsr
 from .integraciones.enlace import MonitorEnlace
 from .integraciones.gemini import ClienteGemini
@@ -69,6 +70,7 @@ from .router import RouterModelos
 from .sincronizacion import Sincronizacion
 from .supervisor import Supervisor
 from .voz.dialogo import Dialogo, Estado, ts_de
+from .workflow.analisis import _tareas_basicas
 from .workflow.decisiones import (
     Decision,
     DecisionInspector,
@@ -76,7 +78,7 @@ from .workflow.decisiones import (
     DecisionSupervisor,
     verificar_firma_decision,
 )
-from .workflow.grafo import WorkflowState, grafo_con_postgres
+from .workflow.grafo import WorkflowState, _codigos_validos_equipo, grafo_con_postgres
 from .workflow.modelos import RecuperadorProtocol
 from .workflow.topicos import (
     TOPICO_DECISION_INSPECTOR,
@@ -146,12 +148,16 @@ class Agente:
         self.asr = ClienteAsr(config.asr_url)
         self.definicion: dict | None = None
         self._catalogo: Catalogo | None = None
+        self._materiales = cargar_materiales()
         self.consumo = RegistroConsumo(self.base)
         self.decisiones = RegistroDecisiones(self.base)
         self.trazador = Trazador()
         self.metricas = RegistroMetricas()
         self.fotos = Fotos(
-            lambda url: self.api.descargar(url, timeout_s=3.0, reintentos=2), config.fotos_dir, self.base
+            lambda url: self.api.descargar(url, timeout_s=3.0, reintentos=2),
+            config.fotos_dir,
+            self.base,
+            recuperar_notas=self.recuperar_journal_notas,
         )
         self._detector_sensores: DetectorSostenido | None = None
         self._estados_equipo: tuple[float, dict[str, str]] = (0.0, {})
@@ -198,6 +204,7 @@ class Agente:
             self.reloj,
             rango=self.rango,
             respaldo=self.respaldo,
+            recuperar_notas=self.recuperar_journal_notas,
         )
         self.pipeline.posterior = self._nota_procesada
         self.sync = Sincronizacion(
@@ -318,9 +325,32 @@ class Agente:
             return False
         cid = str(payload.get("correlation_id") or clave)
         hallazgo = self._router.analizar_imagen(imagen, url=url, correlation_id=cid)
+        self.decisiones.registrar(
+            cid,
+            "sincronizacion",
+            "nube" if hallazgo.estado == "completa" else "local_codigo",
+            self.config.gemini_modelo_vision,
+            resultado={
+                "tipo": "vision_nube",
+                "url": url,
+                "hallazgo": hallazgo.model_dump(mode="json"),
+            },
+        )
         if hallazgo.estado == "completa":
             return True
         return hallazgo.error not in {"sin_enlace", "circuit_breaker_abierto"}
+
+    def _historial_para_sync(self, payload: dict[str, Any], equipo: str) -> list[dict[str, object]]:
+        raw = payload.get("historial")
+        if isinstance(raw, list):
+            return [item for item in raw if isinstance(item, dict)]
+        if not equipo:
+            return []
+        try:
+            bruto = self.api.historial_ordenes(equipo)
+            return [item for item in bruto if isinstance(item, dict)] if isinstance(bruto, list) else []
+        except (httpx.HTTPError, OSError, ValueError):
+            return []
 
     def _sincronizar_analisis_nube(self, payload: dict, clave: str) -> bool:
         if not self.config.google_api_key:
@@ -354,16 +384,35 @@ class Agente:
         if not evidencia:
             return True
         cid = str(payload.get("correlation_id") or clave)
-        self._router.analizar_escalado(
+        codigos_validos = _codigos_validos_equipo(self._materiales, equipo) if equipo else None
+        tareas_base = set(_tareas_basicas(texto_ctx, equipo)) if (equipo and texto_ctx) else None
+        historial = self._historial_para_sync(payload, equipo)
+        propuesta, _ = self._router.analizar_escalado(
             evento,
             evidencia,
             texto_contexto=texto_ctx,
             equipo=equipo,
-            historial=[],
+            historial=historial,
             fallback_fn=lambda: ({"causas": [], "tareas_sugeridas": ["I-VIB"], "citas": []}, evidencia),
+            codigos_validos=codigos_validos,
+            materiales=self._materiales,
+            tareas_base_sintoma=tareas_base,
             correlation_id=cid,
         )
-        if self._router.ultimo_origen == "fallback_local" and (
+        origen = self._router.ultimo_origen
+        self.decisiones.registrar(
+            cid,
+            "sincronizacion",
+            "nube" if origen == "nube" else "local_codigo",
+            self.config.gemini_modelo_analisis,
+            resultado={
+                "tipo": "analisis_nube",
+                "origen": origen,
+                "tareas_sugeridas": propuesta.get("tareas_sugeridas", []),
+                "citas": propuesta.get("citas", []),
+            },
+        )
+        if origen == "fallback_local" and (
             not self.estado.enlace_ok or self._router.breaker.estado() == "abierto"
         ):
             return False
@@ -618,6 +667,7 @@ class Agente:
                 self.trazador,
                 salud_fn=self.salud_snapshot,
                 listo_fn=self.listo,
+                host=self.config.http_host,
                 puerto=self.config.http_puerto,
             )
             log.info("servidor de observabilidad escuchando en :%d", self._servidor_obs.puerto)

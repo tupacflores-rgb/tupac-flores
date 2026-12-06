@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
 import time
 from collections.abc import Callable
 from pathlib import PurePosixPath
@@ -189,7 +190,16 @@ class RouterModelos:
         self._backoff_base_s = float(backoff_base_s)
         self._backoff_max_s = float(backoff_max_s)
         self._esperar = esperar_fn
-        self.ultimo_origen: str = "local"
+        self._estado_hilo = threading.local()
+        self.ultimo_origen = "local"
+
+    @property
+    def ultimo_origen(self) -> str:
+        return str(getattr(self._estado_hilo, "ultimo_origen", "local"))
+
+    @ultimo_origen.setter
+    def ultimo_origen(self, valor: str) -> None:
+        self._estado_hilo.ultimo_origen = valor
 
     @property
     def tiene_nube(self) -> bool:
