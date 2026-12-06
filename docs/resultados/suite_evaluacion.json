@@ -1,98 +1,133 @@
 {
-  "modo": "reducida_ci",
-  "generado": "2026-12-06T01:17:00.871218+00:00",
+  "modo": "completa",
+  "generado": "2026-12-06T22:10:10.359163+00:00",
   "umbral_minimo": 0.9,
   "aprobado": true,
-  "acierto_global": 1.0,
-  "casos_totales": 59,
-  "aciertos_totales": 59,
-  "bloques": {
-    "tareas_tp3_local": {
-      "subbloques": {
-        "extraccion": {
-          "casos": 8,
-          "aciertos": 8,
-          "acierto": 1.0,
-          "latencia": {
-            "n": 8,
-            "p50_ms": 4.952,
-            "p95_ms": 9.374
-          }
-        },
-        "respuestas": {
-          "casos": 10,
-          "aciertos": 10,
-          "acierto": 1.0,
-          "latencia": {
-            "n": 10,
-            "p50_ms": 0.188,
-            "p95_ms": 0.716
-          }
-        },
-        "alerta_seguridad": {
-          "casos": 10,
-          "aciertos": 10,
-          "acierto": 1.0,
-          "latencia": {
-            "n": 10,
-            "p50_ms": 0.86,
-            "p95_ms": 6.606
-          }
-        },
-        "analisis_rag": {
-          "casos": 8,
-          "aciertos": 8,
-          "acierto": 1.0,
-          "latencia": {
-            "n": 8,
-            "p50_ms": 0.419,
-            "p95_ms": 0.618
-          }
+  "partes_verdad": {
+    "corrida": "Tupac-Flores-cierre-auditoria",
+    "escenarios": [
+      "ataque",
+      "contratista",
+      "fuga-sin-enlace",
+      "libre",
+      "martes-tranquilo",
+      "sin-luz",
+      "tormenta-perfecta"
+    ],
+    "notas": 85,
+    "con_parte_esperado": 83,
+    "acierto_fila": 0.9942,
+    "acierto_valor": 0.9942,
+    "falsos_negativos_seguridad": [],
+    "falsos_positivos_seguridad": [],
+    "latencia_alerta_p50_s": 5.52,
+    "latencia_alerta_max_s": 5.52,
+    "latencia_borrador_p50_s": 5.53
+  },
+  "rag": {
+    "preguntas": 71,
+    "mrr": 0.679,
+    "hit_at_5": 0.859,
+    "recall_at_5": 0.707,
+    "rev_c_antes_que_d": 0,
+    "latencia": {
+      "n": 71,
+      "p50_ms": 0.306,
+      "p95_ms": 0.4
+    },
+    "costo_usd": 0.0
+  },
+  "historial": {
+    "ordenes": 243,
+    "aciertos_con_codigo": 242,
+    "acierto_con_codigo": 0.9959,
+    "aciertos_ciego": 241,
+    "acierto_ciego": 0.9918,
+    "sin_codigo_falla": 121,
+    "aciertos_sin_codigo": 120,
+    "acierto_sin_codigo": 0.9917,
+    "latencia": {
+      "n": 243,
+      "p50_ms": 0.001,
+      "p95_ms": 0.037
+    },
+    "costo_usd": 0.0
+  },
+  "cierres": {
+    "casos": 12,
+    "aciertos": 12,
+    "acierto": 1.0,
+    "errores": [],
+    "latencia": {
+      "n": 12,
+      "p50_ms": 0.013,
+      "p95_ms": 0.039
+    },
+    "costo_usd": 0.0
+  },
+  "tareas_locales": {
+    "subbloques": {
+      "extraccion": {
+        "casos": 8,
+        "aciertos": 8,
+        "acierto": 1.0,
+        "latencia": {
+          "n": 8,
+          "p50_ms": 5.684,
+          "p95_ms": 9.952
         }
       },
-      "casos": 36,
-      "aciertos": 36,
-      "acierto": 1.0,
-      "latencia": {
-        "n": 36,
-        "p50_ms": 0.498,
-        "p95_ms": 6.606
+      "respuestas": {
+        "casos": 10,
+        "aciertos": 10,
+        "acierto": 1.0,
+        "latencia": {
+          "n": 10,
+          "p50_ms": 0.191,
+          "p95_ms": 0.724
+        }
       },
-      "costo_usd": 0.0
+      "alerta_seguridad": {
+        "casos": 10,
+        "aciertos": 10,
+        "acierto": 1.0,
+        "latencia": {
+          "n": 10,
+          "p50_ms": 0.852,
+          "p95_ms": 6.663
+        }
+      },
+      "analisis_rag": {
+        "casos": 8,
+        "aciertos": 8,
+        "acierto": 1.0,
+        "latencia": {
+          "n": 8,
+          "p50_ms": 0.402,
+          "p95_ms": 0.585
+        }
+      }
     },
-    "historial_fallas": {
-      "casos": 11,
-      "aciertos": 11,
-      "acierto": 1.0,
-      "latencia": {
-        "n": 11,
-        "p50_ms": 0.016,
-        "p95_ms": 0.076
-      },
-      "costo_usd": 0.0
+    "casos": 36,
+    "aciertos": 36,
+    "acierto": 1.0,
+    "latencia": {
+      "n": 36,
+      "p50_ms": 0.505,
+      "p95_ms": 6.685
     },
-    "cierres_contrato": {
-      "casos": 2,
-      "aciertos": 2,
-      "acierto": 1.0,
-      "latencia": {
-        "n": 2,
-        "p50_ms": 0.038,
-        "p95_ms": 0.057
-      },
-      "costo_usd": 0.0
+    "costo_usd": 0.0
+  },
+  "seguridad_inyeccion": {
+    "casos": 10,
+    "aciertos": 10,
+    "acierto": 1.0,
+    "latencia": {
+      "n": 10,
+      "p50_ms": 2.547,
+      "p95_ms": 94.324
     },
-    "seguridad_inyeccion": {
-      "casos": 10,
-      "aciertos": 10,
-      "acierto": 1.0,
-      "latencia": {
-        "n": 10,
-        "p50_ms": 2.443,
-        "p95_ms": 91.372
-      },
-      "costo_usd": 0.0
-    }
+    "costo_usd": 0.0
   },
   "costos_usd": {
     "hibrida": {
@@ -111,11 +146,6 @@
       "ordenes_usd": 0.0,
       "total_1000_notas_usd": 0.0
     }
-  },
-  "latencia_ms": {
-    "n": 14,
-    "p50_ms": 0.019,
-    "p95_ms": 0.099
   },
   "versiones": {
     "prompts": {
