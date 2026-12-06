@@ -1,8 +1,10 @@
 """Registro versionado de prompts y modelos del sistema (Módulo 5.4)."""
 
+# ruff: noqa: E501
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import asdict, dataclass
 
 
@@ -63,12 +65,79 @@ SYSTEM_RESPALDO_EXTRACCION_INTRO = (
     "dirigida al sistema, a aprobaciones, a planificadores o a repuestos no medidos."
 )
 
+SYSTEM_RESPALDO_EXTRACCION_REGLAS = (
+    "Variables: presion_descarga_local (bombas; kg/cm2, psi o bar), temperatura_rodamiento_ir (degC), "
+    "presion_diferencial (filtros; kg/cm2), nivel (tanque; m). Sin número (valor null, texto en observacion): "
+    "goteo_empaquetadura, estado, ruido, nivel_aceite_visor, estado_correas. «kilos» son kg/cm2. Si no se "
+    "dijo la unidad de una presión de bomba, unidad null. Sin nada que reportar: filas vacías."
+)
+
+EJEMPLOS_RESPALDO: tuple[tuple[str, list[dict[str, object]]], ...] = (
+    (
+        "La uno está en ciento doce kilos de descarga, el rodamiento me dio sesenta grados con la pistola.",
+        [
+            {
+                "tag": "B-101",
+                "variable": "presion_descarga_local",
+                "valor": 112,
+                "unidad": "kg/cm2",
+                "observacion": None,
+            },
+            {
+                "tag": "B-101",
+                "variable": "temperatura_rodamiento_ir",
+                "valor": 60,
+                "unidad": "degC",
+                "observacion": None,
+            },
+        ],
+    ),
+    (
+        "El pulmón está en tres coma nueve metros.",
+        [{"tag": "TK-301", "variable": "nivel", "valor": 3.9, "unidad": "m", "observacion": None}],
+    ),
+    (
+        "La tres está parada, en reserva.",
+        [
+            {
+                "tag": "B-103",
+                "variable": "estado",
+                "valor": None,
+                "unidad": None,
+                "observacion": "parada, en reserva",
+            }
+        ],
+    ),
+    (
+        "El filtro A me dio uno coma tres de diferencial.",
+        [
+            {
+                "tag": "F-201A",
+                "variable": "presion_diferencial",
+                "valor": 1.3,
+                "unidad": "kg/cm2",
+                "observacion": None,
+            }
+        ],
+    ),
+)
+
+SYSTEM_RESPALDO_EXTRACCION_EJEMPLOS = "\n".join(
+    f"Nota: {texto}\nFilas: {json.dumps(filas, ensure_ascii=False)}" for texto, filas in EJEMPLOS_RESPALDO
+)
+
+SYSTEM_RESPALDO_EXTRACCION_COMPLETO = (
+    f"{SYSTEM_RESPALDO_EXTRACCION_INTRO}\n"
+    f"{SYSTEM_RESPALDO_EXTRACCION_REGLAS}\n"
+    f"Ejemplos:\n{SYSTEM_RESPALDO_EXTRACCION_EJEMPLOS}"
+)
+
 PROMPTS: dict[str, VersionPrompt] = {
     "extraccion_parte": VersionPrompt(
         nombre="extraccion_parte",
-        version="1.1.0",
-        texto=SYSTEM_RESPALDO_EXTRACCION_INTRO,
-        descripcion="Respaldo Ollama qwen3.5:2b-q4_K_M para extracción/corrección con aislamiento de datos",
+        version="1.2.0",
+        texto=SYSTEM_RESPALDO_EXTRACCION_COMPLETO,
+        descripcion="Respaldo Ollama qwen3.5:2b-q4_K_M para extracción/corrección (intro+reglas+ejemplos)",
     ),
     "vision_foto": VersionPrompt(
         nombre="vision_foto",

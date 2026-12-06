@@ -17,6 +17,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from pathlib import PurePosixPath
 from typing import Protocol
 
 from pydantic import BaseModel
@@ -30,10 +31,14 @@ from .control.costos import (
     compactar_historial,
 )
 from .control.observabilidad import RegistroMetricas
-from .integraciones.gemini import ClienteGemini, ErrorGemini
-from .integraciones.resiliencia import CircuitBreaker
+from .integraciones.gemini import ClienteGemini, ErrorGemini, RespuestaGemini
+from .integraciones.resiliencia import CircuitBreaker, calcular_backoff_s
 from .integraciones.vision import ClienteVision, HallazgoVisual
-from .seguridad.inyeccion import detectar_inyeccion, envolver_datos_no_confiables
+from .seguridad.inyeccion import (
+    detectar_inyeccion,
+    envolver_datos_no_confiables,
+    tareas_con_repuestos_bloqueados,
+)
 from .sincronizacion import Sincronizacion
 from .versionado import PROMPTS, SYSTEM_ANALISIS_TEXTO, SYSTEM_VISION_TEXTO
 
@@ -117,8 +122,35 @@ _SCHEMA_ANALISIS: dict[str, object] = {
 }
 
 _SYSTEM_VISION = SYSTEM_VISION_TEXTO
-
 _SYSTEM_ANALISIS = SYSTEM_ANALISIS_TEXTO
+_MIME_POR_EXT = {
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
+
+
+def _detectar_mime_imagen(bytes_imagen: bytes, url: str = "") -> str:
+    """Detecta el MIME real por firma binaria (magic bytes) con respaldo por extensión."""
+    if bytes_imagen.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if bytes_imagen.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if bytes_imagen[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if len(bytes_imagen) >= 12 and bytes_imagen[:4] == b"RIFF" and bytes_imagen[8:12] == b"WEBP":
+        return "image/webp"
+    ext = PurePosixPath(url.split("?")[0]).suffix.lower()
+    return _MIME_POR_EXT.get(ext, "image/jpeg")
+
+
+def _es_error_transitorio_gemini(exc: ErrorGemini) -> bool:
+    msg = str(exc).lower()
+    return any(
+        tok in msg for tok in ("http_429", "http_500", "http_502", "http_503", "http_504", "timeout_", "red_")
+    )
 
 
 class ClienteAnalisisProtocol(Protocol):
@@ -139,6 +171,10 @@ class RouterModelos:
         cache: CacheResultados | None = None,
         circuit_breaker: CircuitBreaker | None = None,
         metricas: RegistroMetricas | None = None,
+        max_reintentos_nube: int = 2,
+        backoff_base_s: float = 1.0,
+        backoff_max_s: float = 4.0,
+        esperar_fn: Callable[[float], None] = time.sleep,
     ):
         self._config = config
         self._enlace_ok = enlace_ok
@@ -149,6 +185,53 @@ class RouterModelos:
         self._cache = cache or CacheResultados(max_items=256, ttl_s=3600.0)
         self.breaker = circuit_breaker or CircuitBreaker(umbral_fallos=3, ventana_enfriamiento_s=30.0)
         self._metricas = metricas
+        self._max_reintentos_nube = max(0, int(max_reintentos_nube))
+        self._backoff_base_s = float(backoff_base_s)
+        self._backoff_max_s = float(backoff_max_s)
+        self._esperar = esperar_fn
+        self.ultimo_origen: str = "local"
+
+    @property
+    def tiene_nube(self) -> bool:
+        return self._gemini is not None or self._vision_alt is not None
+
+    def _invocar_gemini_con_backoff(
+        self,
+        modelo: str,
+        prompt: str,
+        schema: dict[str, object],
+        *,
+        system_instruction: str = "",
+        imagen: bytes | None = None,
+        mime_type: str = "image/jpeg",
+    ) -> RespuestaGemini:
+        assert_gemini = self._gemini
+        if assert_gemini is None:
+            raise ErrorGemini("cliente_no_configurado")
+        for intento in range(1, self._max_reintentos_nube + 2):
+            try:
+                return assert_gemini.generar_json(
+                    modelo,
+                    prompt,
+                    schema,
+                    system_instruction=system_instruction,
+                    imagen=imagen,
+                    mime_type=mime_type,
+                )
+            except ErrorGemini as exc:
+                puede_reintentar = (
+                    intento <= self._max_reintentos_nube
+                    and _es_error_transitorio_gemini(exc)
+                    and self._enlace_ok()
+                )
+                if not puede_reintentar:
+                    raise
+                espera = calcular_backoff_s(
+                    intento, base_s=self._backoff_base_s, maximo_s=self._backoff_max_s
+                )
+                if espera > 0:
+                    self._esperar(espera)
+        raise ErrorGemini("reintentos_agotados")
 
     def _registrar(
         self,
@@ -207,8 +290,10 @@ class RouterModelos:
 
         sha = hashlib.sha256(bytes_imagen).hexdigest()
         clave_cache = clave_canonica("vision", sha)
+        prompt_vis = PROMPTS["vision_foto"]
         cacheado = self._cache.obtener(clave_cache)
         if isinstance(cacheado, HallazgoVisual):
+            self.ultimo_origen = "cache_local"
             self._registrar(
                 correlation_id,
                 "vision",
@@ -218,110 +303,28 @@ class RouterModelos:
                 costo_usd=0.0,
                 ms=0,
                 cache_hit=True,
-                resultado={"estado": cacheado.estado, "severidad": cacheado.severidad},
+                resultado={
+                    "estado": cacheado.estado,
+                    "severidad": cacheado.severidad,
+                    "prompt_version": prompt_vis.version,
+                    "prompt_sha256": prompt_vis.sha256,
+                },
             )
             return cacheado
 
         if self._vision_alt is not None:
-            t0 = time.monotonic()
-            hallazgo = self._vision_alt.analizar_imagen(bytes_imagen)
-            ms = int((time.monotonic() - t0) * 1000)
-            if hallazgo.estado == "completa":
-                self._cache.guardar(clave_cache, hallazgo)
-                self._registrar(
-                    correlation_id,
-                    "vision",
-                    "nube",
-                    "nvidia-vision",
-                    tools=[{"name": "nvidia_vision", "args": {"url": url, "bytes": len(bytes_imagen)}}],
-                    ms=ms,
-                    resultado={"estado": hallazgo.estado, "severidad": hallazgo.severidad},
-                )
-                return hallazgo
-            self._registrar(
-                correlation_id,
-                "vision",
-                "fallback_local",
-                "determinista",
-                tools=[{"name": "nvidia_vision", "args": {"url": url, "error": hallazgo.error}}],
-                ms=ms,
-                resultado={"estado": hallazgo.estado, "error": hallazgo.error},
-            )
-            return hallazgo
+            return self._analizar_con_vision_alt(bytes_imagen, url, sha, clave_cache, correlation_id)
 
         if self._gemini is not None and self._enlace_ok():
-            if not self.breaker.permitir():
-                self._registrar(
-                    correlation_id,
-                    "vision",
-                    "fallback_local",
-                    "determinista",
-                    tools=[
-                        {"name": "vision_local", "args": {"url": url, "motivo": "circuit_breaker_abierto"}}
-                    ],
-                    resultado={"estado": "pendiente", "error": "circuit_breaker_abierto"},
-                )
-                return HallazgoVisual(
-                    estado="pendiente", severidad="desconocida", error="circuit_breaker_abierto"
-                )
-            modelo = self._config.gemini_modelo_vision
-            try:
-                resp = self._gemini.generar_json(
-                    modelo,
-                    f"Analizá esta foto del equipo (referencia: {url or 'sin_url'}).",
-                    _SCHEMA_VISION,
-                    system_instruction=_SYSTEM_VISION,
-                    imagen=bytes_imagen,
-                    mime_type="image/jpeg",
-                )
-                self.breaker.registrar_exito()
-                datos = resp.datos_json if isinstance(resp.datos_json, dict) else {}
-                hallazgo = HallazgoVisual(
-                    estado="completa",
-                    severidad=str(datos.get("severidad") or "desconocida"),
-                    objeto=str(datos.get("objeto") or "") or None,
-                    descripcion=str(datos.get("descripcion") or "") or None,
-                    respuesta=datos,
-                )
-                self._cache.guardar(clave_cache, hallazgo)
-                self._registrar(
-                    correlation_id,
-                    "vision",
-                    "nube",
-                    resp.modelo,
-                    tools=[{"name": "gemini_vision", "args": {"url": url, "sha256": sha[:12]}}],
-                    tokens_in=resp.tokens_in,
-                    tokens_out=resp.tokens_out,
-                    tokens_cached=resp.tokens_cached,
-                    costo_usd=resp.costo_usd,
-                    ms=resp.ms,
-                    resultado={"estado": hallazgo.estado, "severidad": hallazgo.severidad},
-                )
-                return hallazgo
-            except ErrorGemini as exc:
-                self.breaker.registrar_fallo()
-                log.warning("fallback local en visión (%s) para %s: %s", modelo, correlation_id, exc)
-                self._encolar_offline(
-                    f"vision:{correlation_id}:{sha[:12]}",
-                    "vision_nube",
-                    {"url": url, "sha256": sha},
-                )
-                self._registrar(
-                    correlation_id,
-                    "vision",
-                    "fallback_local",
-                    "determinista",
-                    tools=[{"name": "gemini_vision", "args": {"url": url, "error": str(exc)}}],
-                    resultado={"estado": "pendiente", "error": str(exc)},
-                )
-                return HallazgoVisual(estado="pendiente", severidad="desconocida", error=str(exc))
+            return self._analizar_con_gemini_vision(bytes_imagen, url, sha, clave_cache, correlation_id)
 
         motivo = "cliente_vision_no_configurado" if self._gemini is None else "sin_enlace"
+        self.ultimo_origen = "fallback_local"
         if not self._enlace_ok():
             self._encolar_offline(
                 f"vision:{correlation_id}:{sha[:12]}",
                 "vision_nube",
-                {"url": url, "sha256": sha},
+                {"url": url, "sha256": sha, "correlation_id": correlation_id},
             )
         self._registrar(
             correlation_id,
@@ -332,6 +335,303 @@ class RouterModelos:
             resultado={"estado": "pendiente", "error": motivo},
         )
         return HallazgoVisual(estado="pendiente", severidad="desconocida", error=motivo)
+
+    def _analizar_con_vision_alt(
+        self,
+        bytes_imagen: bytes,
+        url: str,
+        sha: str,
+        clave_cache: str,
+        correlation_id: str,
+    ) -> HallazgoVisual:
+        vision_alt = self._vision_alt
+        if vision_alt is None:
+            return HallazgoVisual(estado="pendiente", severidad="desconocida", error="sin_cliente")
+        t0 = time.monotonic()
+        hallazgo = vision_alt.analizar_imagen(bytes_imagen)
+        ms = int((time.monotonic() - t0) * 1000)
+        if hallazgo.estado == "completa":
+            self.ultimo_origen = "nube"
+            self._cache.guardar(clave_cache, hallazgo)
+            self._registrar(
+                correlation_id,
+                "vision",
+                "nube",
+                "nvidia-vision",
+                tools=[{"name": "nvidia_vision", "args": {"url": url, "bytes": len(bytes_imagen)}}],
+                ms=ms,
+                resultado={"estado": hallazgo.estado, "severidad": hallazgo.severidad},
+            )
+            return hallazgo
+        self.ultimo_origen = "fallback_local"
+        self._registrar(
+            correlation_id,
+            "vision",
+            "fallback_local",
+            "determinista",
+            tools=[{"name": "nvidia_vision", "args": {"url": url, "error": hallazgo.error}}],
+            ms=ms,
+            resultado={"estado": hallazgo.estado, "error": hallazgo.error},
+        )
+        return hallazgo
+
+    def _analizar_con_gemini_vision(
+        self,
+        bytes_imagen: bytes,
+        url: str,
+        sha: str,
+        clave_cache: str,
+        correlation_id: str,
+    ) -> HallazgoVisual:
+        prompt_vis = PROMPTS["vision_foto"]
+        if not self.breaker.permitir():
+            self.ultimo_origen = "fallback_local"
+            self._registrar(
+                correlation_id,
+                "vision",
+                "fallback_local",
+                "determinista",
+                tools=[{"name": "vision_local", "args": {"url": url, "motivo": "circuit_breaker_abierto"}}],
+                resultado={"estado": "pendiente", "error": "circuit_breaker_abierto"},
+            )
+            return HallazgoVisual(
+                estado="pendiente", severidad="desconocida", error="circuit_breaker_abierto"
+            )
+        modelo = self._config.gemini_modelo_vision
+        mime = _detectar_mime_imagen(bytes_imagen, url)
+        try:
+            resp = self._invocar_gemini_con_backoff(
+                modelo,
+                f"Analizá esta foto del equipo (referencia: {url or 'sin_url'}).",
+                _SCHEMA_VISION,
+                system_instruction=_SYSTEM_VISION,
+                imagen=bytes_imagen,
+                mime_type=mime,
+            )
+            self.breaker.registrar_exito()
+            datos = resp.datos_json if isinstance(resp.datos_json, dict) else {}
+            hallazgo = HallazgoVisual(
+                estado="completa",
+                severidad=str(datos.get("severidad") or "desconocida"),
+                objeto=str(datos.get("objeto") or "") or None,
+                descripcion=str(datos.get("descripcion") or "") or None,
+                respuesta=datos,
+            )
+            self.ultimo_origen = "nube"
+            self._cache.guardar(clave_cache, hallazgo)
+            self._registrar(
+                correlation_id,
+                "vision",
+                "nube",
+                resp.modelo,
+                tools=[
+                    {
+                        "name": "gemini_vision",
+                        "args": {"url": url, "sha256": sha[:12], "mime_type": mime},
+                    }
+                ],
+                tokens_in=resp.tokens_in,
+                tokens_out=resp.tokens_out,
+                tokens_cached=resp.tokens_cached,
+                costo_usd=resp.costo_usd,
+                ms=resp.ms,
+                resultado={
+                    "estado": hallazgo.estado,
+                    "severidad": hallazgo.severidad,
+                    "prompt_version": prompt_vis.version,
+                    "prompt_sha256": prompt_vis.sha256,
+                },
+            )
+            return hallazgo
+        except ErrorGemini as exc:
+            self.breaker.registrar_fallo()
+            self.ultimo_origen = "fallback_local"
+            log.warning("fallback local en visión (%s) para %s: %s", modelo, correlation_id, exc)
+            self._encolar_offline(
+                f"vision:{correlation_id}:{sha[:12]}",
+                "vision_nube",
+                {"url": url, "sha256": sha, "correlation_id": correlation_id},
+            )
+            self._registrar(
+                correlation_id,
+                "vision",
+                "fallback_local",
+                "determinista",
+                tools=[{"name": "gemini_vision", "args": {"url": url, "error": str(exc)}}],
+                resultado={
+                    "estado": "pendiente",
+                    "error": str(exc),
+                    "prompt_version": prompt_vis.version,
+                    "prompt_sha256": prompt_vis.sha256,
+                },
+            )
+            return HallazgoVisual(estado="pendiente", severidad="desconocida", error=str(exc))
+
+    def _sanitizar_contexto_analisis(
+        self,
+        evento: dict[str, object],
+        texto_contexto: str,
+        equipo: str,
+        evidencia_compacta: list[dict[str, object]],
+        historial_compacto: list[dict[str, object]],
+        codigos_validos: set[str] | None,
+        errores_previos: list[str] | None,
+    ) -> tuple[str, list[str]]:
+        resumen_seg = detectar_inyeccion(str(evento.get("resumen") or ""))
+        contexto_seg = detectar_inyeccion(texto_contexto[:500])
+        patrones: set[str] = set(resumen_seg.patrones) | set(contexto_seg.patrones)
+        ev_segura: list[dict[str, object]] = []
+        for item in evidencia_compacta:
+            tit_seg = detectar_inyeccion(str(item.get("titulo") or ""))
+            txt_seg = detectar_inyeccion(str(item.get("texto") or ""))
+            patrones.update(tit_seg.patrones)
+            patrones.update(txt_seg.patrones)
+            ev_segura.append({**item, "titulo": tit_seg.texto_sanitizado, "texto": txt_seg.texto_sanitizado})
+
+        hist_seguro: list[dict[str, object]] = []
+        for item in historial_compacto:
+            av_seg = detectar_inyeccion(str(item.get("aviso") or ""))
+            tr_seg = detectar_inyeccion(str(item.get("trabajo_realizado") or ""))
+            patrones.update(av_seg.patrones)
+            patrones.update(tr_seg.patrones)
+            hist_seguro.append(
+                {**item, "aviso": av_seg.texto_sanitizado, "trabajo_realizado": tr_seg.texto_sanitizado}
+            )
+
+        payload_prompt: dict[str, object] = {
+            "equipo": equipo,
+            "resumen_evento": resumen_seg.texto_sanitizado,
+            "contexto": contexto_seg.texto_sanitizado,
+            "evidencia_rag": ev_segura,
+            "historial": hist_seguro,
+            "tareas_validas_equipo": sorted(codigos_validos) if codigos_validos else [],
+        }
+        if errores_previos:
+            payload_prompt["errores_revision_previa"] = list(errores_previos)
+        prompt = envolver_datos_no_confiables(
+            "evento_rag_historial", json.dumps(payload_prompt, ensure_ascii=False)
+        )
+        return prompt, sorted(patrones)
+
+    def _validar_respuesta_nube_analisis(
+        self,
+        datos: dict[str, object],
+        citas_disponibles: set[str],
+        codigos_validos: set[str] | None,
+        inyecciones: list[str],
+        tareas_sensibles: frozenset[str],
+        tareas_base_sintoma: set[str] | None,
+    ) -> dict[str, object] | None:
+        tareas = [str(t) for t in datos.get("tareas_sugeridas", []) if isinstance(t, str)]
+        citas = [str(c) for c in datos.get("citas", []) if isinstance(c, str)]
+        causas = [c for c in datos.get("causas", []) if isinstance(c, dict)]
+        citas_ok = bool(citas) and all(c in citas_disponibles for c in citas)
+        tareas_ok = bool(tareas) and (codigos_validos is None or all(t in codigos_validos for t in tareas))
+        if not (citas_ok and tareas_ok):
+            log.warning("salida nube inválida (citas_ok=%s tareas_ok=%s); cae a local", citas_ok, tareas_ok)
+            return None
+
+        # Guardrail anti-inyección (C-04): no permitir que la nube introduzca tareas con repuestos bloqueados
+        # (ej. T-B-VAL -> TX-VAL-KIT) si hubo inyección o no están respaldadas por síntomas físicos locales.
+        sensibles_sugeridas = [t for t in tareas if t in tareas_sensibles]
+        if sensibles_sugeridas:
+            no_respaldada = tareas_base_sintoma is not None and any(
+                t not in tareas_base_sintoma for t in sensibles_sugeridas
+            )
+            if inyecciones or no_respaldada:
+                log.warning(
+                    "tarea sensible %s bloqueada por guardrail anti-inyección (inyecciones=%s)",
+                    sensibles_sugeridas,
+                    inyecciones,
+                )
+                return None
+
+        return {
+            "causas": causas,
+            "tareas_sugeridas": tareas,
+            "citas": citas,
+            "repuestos_sugeridos": [],
+        }
+
+    def _intentar_analisis_nube(
+        self,
+        prompt: str,
+        citas_disponibles: set[str],
+        codigos_validos: set[str] | None,
+        inyecciones: list[str],
+        tools_ctx: list[dict[str, object]],
+        correlation_id: str,
+        tareas_sensibles: frozenset[str],
+        tareas_base_sintoma: set[str] | None,
+    ) -> dict[str, object] | None:
+        prompt_info = PROMPTS["analisis_escalado"]
+        modelos_intento = [self._config.gemini_modelo_analisis]
+        if self._config.gemini_modelo_escalamiento != self._config.gemini_modelo_analisis:
+            modelos_intento.append(self._config.gemini_modelo_escalamiento)
+
+        for idx, modelo in enumerate(modelos_intento):
+            try:
+                resp = self._invocar_gemini_con_backoff(
+                    modelo, prompt, _SCHEMA_ANALISIS, system_instruction=_SYSTEM_ANALISIS
+                )
+                self.breaker.registrar_exito()
+                datos = dict(resp.datos_json) if isinstance(resp.datos_json, dict) else {}
+                confianza = str(datos.get("confianza") or "media")
+                if confianza == "baja" and idx + 1 < len(modelos_intento):
+                    self._registrar(
+                        correlation_id,
+                        "analisis",
+                        "nube_escalada",
+                        resp.modelo,
+                        tools=tools_ctx,
+                        tokens_in=resp.tokens_in,
+                        tokens_out=resp.tokens_out,
+                        tokens_cached=resp.tokens_cached,
+                        costo_usd=resp.costo_usd,
+                        ms=resp.ms,
+                        resultado={
+                            "confianza": confianza,
+                            "escala_a": modelos_intento[idx + 1],
+                            "prompt_version": prompt_info.version,
+                            "prompt_sha256": prompt_info.sha256,
+                            "inyeccion_detectada": inyecciones,
+                        },
+                    )
+                    continue
+                propuesta = self._validar_respuesta_nube_analisis(
+                    datos,
+                    citas_disponibles,
+                    codigos_validos,
+                    inyecciones,
+                    tareas_sensibles,
+                    tareas_base_sintoma,
+                )
+                if propuesta is None:
+                    return None
+                self._registrar(
+                    correlation_id,
+                    "analisis",
+                    "nube",
+                    resp.modelo,
+                    tools=tools_ctx,
+                    tokens_in=resp.tokens_in,
+                    tokens_out=resp.tokens_out,
+                    tokens_cached=resp.tokens_cached,
+                    costo_usd=resp.costo_usd,
+                    ms=resp.ms,
+                    resultado={
+                        "tareas_sugeridas": propuesta["tareas_sugeridas"],
+                        "citas": propuesta["citas"],
+                        "prompt_version": prompt_info.version,
+                        "prompt_sha256": prompt_info.sha256,
+                        "inyeccion_detectada": inyecciones,
+                    },
+                )
+                return propuesta
+            except ErrorGemini as exc:
+                self.breaker.registrar_fallo()
+                log.warning("error Gemini (%s) en análisis de %s: %s", modelo, correlation_id, exc)
+        return None
 
     def analizar_escalado(
         self,
@@ -344,6 +644,9 @@ class RouterModelos:
         fallback_fn: Callable[[], tuple[dict[str, object], list[dict[str, object]]]],
         codigos_validos: set[str] | None = None,
         correlation_id: str = "?",
+        materiales: dict | None = None,
+        errores_previos: list[str] | None = None,
+        tareas_base_sintoma: set[str] | None = None,
     ) -> tuple[dict[str, object], list[dict[str, object]]]:
         """Rutea el análisis de escalado: caché -> Gemini (lite -> escalamiento) -> fallback local."""
         evidencia_compacta, stats_comp = compactar_evidencia_rag(
@@ -359,7 +662,7 @@ class RouterModelos:
 
         tools_ctx = [
             {
-                "name": "rag_buscar",
+                "name": "buscar_manuales",
                 "args": {
                     "equipo": equipo,
                     "fragmentos_in": stats_comp["fragmentos_antes"],
@@ -376,168 +679,74 @@ class RouterModelos:
             texto_contexto.strip().lower(),
             sorted(citas_disponibles),
         )
-        cacheado = self._cache.obtener(clave_cache)
-        if isinstance(cacheado, tuple) and len(cacheado) == 2:
-            prop_cache, ev_cache = cacheado
-            self._registrar(
-                correlation_id,
-                "analisis",
-                "cache_local",
-                self._config.gemini_modelo_analisis,
-                tools=tools_ctx,
-                costo_usd=0.0,
-                ms=0,
-                cache_hit=True,
-                resultado={"tareas_sugeridas": prop_cache.get("tareas_sugeridas", [])},
-            )
-            return dict(prop_cache), list(ev_cache)
+        prompt_info = PROMPTS["analisis_escalado"]
+        if not errores_previos:
+            cacheado = self._cache.obtener(clave_cache)
+            if isinstance(cacheado, tuple) and len(cacheado) == 2:
+                prop_cache, ev_cache = cacheado
+                self.ultimo_origen = "cache_local"
+                self._registrar(
+                    correlation_id,
+                    "analisis",
+                    "cache_local",
+                    self._config.gemini_modelo_analisis,
+                    tools=tools_ctx,
+                    costo_usd=0.0,
+                    ms=0,
+                    cache_hit=True,
+                    resultado={
+                        "tareas_sugeridas": prop_cache.get("tareas_sugeridas", []),
+                        "prompt_version": prompt_info.version,
+                        "prompt_sha256": prompt_info.sha256,
+                    },
+                )
+                return dict(prop_cache), list(ev_cache)
 
         if self._gemini is not None and self._enlace_ok() and evidencia_compacta and self.breaker.permitir():
-            resumen_seg = detectar_inyeccion(str(evento.get("resumen") or ""))
-            contexto_seg = detectar_inyeccion(texto_contexto[:500])
-            ev_segura = [
-                {
-                    **item,
-                    "titulo": detectar_inyeccion(str(item.get("titulo") or "")).texto_sanitizado,
-                    "texto": detectar_inyeccion(str(item.get("texto") or "")).texto_sanitizado,
-                }
-                for item in evidencia_compacta
-            ]
-            hist_seguro = [
-                {
-                    **item,
-                    "aviso": detectar_inyeccion(str(item.get("aviso") or "")).texto_sanitizado,
-                    "trabajo_realizado": detectar_inyeccion(
-                        str(item.get("trabajo_realizado") or "")
-                    ).texto_sanitizado,
-                }
-                for item in historial_compacto
-            ]
-            inyecciones = sorted(
-                set(resumen_seg.patrones)
-                | set(contexto_seg.patrones)
-                | {
-                    p
-                    for item in evidencia_compacta
-                    for p in detectar_inyeccion(str(item.get("texto") or "")).patrones
-                }
-                | {
-                    p
-                    for item in historial_compacto
-                    for p in detectar_inyeccion(
-                        f"{item.get('aviso') or ''} {item.get('trabajo_realizado') or ''}"
-                    ).patrones
-                }
+            prompt, inyecciones = self._sanitizar_contexto_analisis(
+                evento,
+                texto_contexto,
+                equipo,
+                evidencia_compacta,
+                historial_compacto,
+                codigos_validos,
+                errores_previos,
             )
-            prompt_json = json.dumps(
-                {
-                    "equipo": equipo,
-                    "resumen_evento": resumen_seg.texto_sanitizado,
-                    "contexto": contexto_seg.texto_sanitizado,
-                    "evidencia_rag": ev_segura,
-                    "historial": hist_seguro,
-                    "tareas_validas_equipo": sorted(codigos_validos) if codigos_validos else [],
-                },
-                ensure_ascii=False,
+            propuesta = self._intentar_analisis_nube(
+                prompt,
+                citas_disponibles,
+                codigos_validos,
+                inyecciones,
+                tools_ctx,
+                correlation_id,
+                tareas_con_repuestos_bloqueados(materiales),
+                tareas_base_sintoma,
             )
-            prompt = envolver_datos_no_confiables("evento_rag_historial", prompt_json)
-            version_prompt = PROMPTS["analisis_escalado"].version
-            modelos_intento = [self._config.gemini_modelo_analisis]
-            if self._config.gemini_modelo_escalamiento != self._config.gemini_modelo_analisis:
-                modelos_intento.append(self._config.gemini_modelo_escalamiento)
-
-            for idx, modelo in enumerate(modelos_intento):
-                try:
-                    resp = self._gemini.generar_json(
-                        modelo,
-                        prompt,
-                        _SCHEMA_ANALISIS,
-                        system_instruction=_SYSTEM_ANALISIS,
-                    )
-                    self.breaker.registrar_exito()
-                    datos = dict(resp.datos_json) if isinstance(resp.datos_json, dict) else {}
-                    confianza = str(datos.get("confianza") or "media")
-                    # Si el modelo chico reporta baja confianza y existe tier superior, escala.
-                    if confianza == "baja" and idx + 1 < len(modelos_intento):
-                        self._registrar(
-                            correlation_id,
-                            "analisis",
-                            "nube_escalada",
-                            resp.modelo,
-                            tools=tools_ctx,
-                            tokens_in=resp.tokens_in,
-                            tokens_out=resp.tokens_out,
-                            tokens_cached=resp.tokens_cached,
-                            costo_usd=resp.costo_usd,
-                            ms=resp.ms,
-                            resultado={
-                                "confianza": confianza,
-                                "escala_a": modelos_intento[idx + 1],
-                                "prompt_version": version_prompt,
-                                "inyeccion_detectada": inyecciones,
-                            },
-                        )
-                        continue
-
-                    tareas = [str(t) for t in datos.get("tareas_sugeridas", []) if isinstance(t, str)]
-                    citas = [str(c) for c in datos.get("citas", []) if isinstance(c, str)]
-                    causas = [c for c in datos.get("causas", []) if isinstance(c, dict)]
-                    citas_ok = bool(citas) and all(c in citas_disponibles for c in citas)
-                    tareas_ok = bool(tareas) and (
-                        codigos_validos is None or all(t in codigos_validos for t in tareas)
-                    )
-                    if citas_ok and tareas_ok:
-                        propuesta = {
-                            "causas": causas,
-                            "tareas_sugeridas": tareas,
-                            "citas": citas,
-                            "repuestos_sugeridos": [],
-                        }
-                        self._cache.guardar(clave_cache, (propuesta, evidencia_rag))
-                        self._registrar(
-                            correlation_id,
-                            "analisis",
-                            "nube",
-                            resp.modelo,
-                            tools=tools_ctx,
-                            tokens_in=resp.tokens_in,
-                            tokens_out=resp.tokens_out,
-                            tokens_cached=resp.tokens_cached,
-                            costo_usd=resp.costo_usd,
-                            ms=resp.ms,
-                            resultado={
-                                "tareas_sugeridas": tareas,
-                                "citas": citas,
-                                "prompt_version": version_prompt,
-                                "inyeccion_detectada": inyecciones,
-                            },
-                        )
-                        return propuesta, evidencia_rag
-                    log.warning(
-                        "salida nube inválida para %s (citas_ok=%s tareas_ok=%s); cae a local",
-                        correlation_id,
-                        citas_ok,
-                        tareas_ok,
-                    )
-                    break
-                except ErrorGemini as exc:
-                    self.breaker.registrar_fallo()
-                    log.warning("error Gemini (%s) en análisis de %s: %s", modelo, correlation_id, exc)
-                    continue
+            if propuesta is not None:
+                self.ultimo_origen = "nube"
+                self._cache.guardar(clave_cache, (propuesta, evidencia_rag))
+                return propuesta, evidencia_rag
 
         t0 = time.monotonic()
         propuesta_local, evidencia_local = fallback_fn()
-        if isinstance(propuesta_local, BaseModel):
-            propuesta_dict = propuesta_local.model_dump(mode="python")
-        else:
-            propuesta_dict = dict(propuesta_local)
+        propuesta_dict = (
+            propuesta_local.model_dump(mode="python")
+            if isinstance(propuesta_local, BaseModel)
+            else dict(propuesta_local)
+        )
         ms = int((time.monotonic() - t0) * 1000)
 
+        self.ultimo_origen = "fallback_local"
         if not self._enlace_ok():
             self._encolar_offline(
                 f"analisis:{correlation_id}",
                 "analisis_nube",
-                {"evento_id": evento.get("id"), "equipo": equipo},
+                {
+                    "evento": evento,
+                    "equipo": equipo,
+                    "texto_contexto": texto_contexto,
+                    "correlation_id": correlation_id,
+                },
             )
         self._registrar(
             correlation_id,

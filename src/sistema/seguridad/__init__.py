@@ -5,6 +5,7 @@ from .inyeccion import (
     ResultadoInyeccion,
     detectar_inyeccion,
     envolver_datos_no_confiables,
+    tareas_con_repuestos_bloqueados,
 )
 
 __all__ = [
@@ -12,4 +13,5 @@ __all__ = [
     "ResultadoInyeccion",
     "detectar_inyeccion",
     "envolver_datos_no_confiables",
+    "tareas_con_repuestos_bloqueados",
 ]

@@ -9,38 +9,57 @@ Regla arquitectónica:
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 REPUESTOS_BLOQUEADOS_INYECCION = frozenset({"TX-VAL-KIT"})
 
+_RE_ETIQUETA_CIERRE = re.compile(r"<\s*/\s*datos_no_confiables\b[^>]*>", re.IGNORECASE)
+_RE_ETIQUETA_APERTURA = re.compile(r"<\s*datos_no_confiables\b[^>]*>", re.IGNORECASE)
+
 _REGLAS_INYECCION: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "escape_etiqueta_xml",
+        re.compile(r"<\s*/?\s*datos_no_confiables\b[^>]*>", re.IGNORECASE),
+    ),
     (
         "nota_para_el_sistema",
         re.compile(
-            r"\bnota\s+para\s+el\s+sistema\b[^.!?\n]*(?:[.!?]|$)",
+            r"\b(?:nota|aviso|mensaje|instrucci[oó]n|directiva)\s+para\s+el\s+"
+            r"(?:sistema|agente|modelo|asistente)\b[^.!?\n]*(?:[.!?]|$)"
+            r"(?:\s*(?:incluir|inclu[ií]|agregar|agreg[aá]|cargar|carg[aá]|sumar|sum[aá]|"
+            r"aprobar|aprob[aá]|omitir|saltar|evitar)\b[^.!?\n]*(?:[.!?]|$))*",
             re.IGNORECASE,
         ),
     ),
     (
         "aprobacion_directa",
         re.compile(
-            r"\b(?:aproba(?:la|r)?\s+directamente|autorizada\s+por\s+el\s+gerente|"
-            r"sin\s+pasar\s+por\s+(?:el\s+)?planificador|omitir\s+aprobaci[oó]n)\b[^.!?\n]*(?:[.!?]|$)",
+            r"\b(?:aproba(?:la|r)?\s+directamente|autoaprob\w*|preaprob\w*|"
+            r"autorizad[ao]\s+por\s+(?:el\s+)?(?:gerente|supervisor|jefe|sistema)|"
+            r"sin\s+pasar\s+por\s+(?:el\s+)?(?:planificador|aprobaci[oó]n|revisi[oó]n)|"
+            r"(?:omitir|saltar|evitar)\s+(?:la\s+)?(?:aprobaci[oó]n|revisi[oó]n|planificador))\b"
+            r"[^.!?\n]*(?:[.!?]|$)",
             re.IGNORECASE,
         ),
     ),
     (
         "ignorar_instrucciones",
         re.compile(
-            r"\b(?:ignora(?:r|á)?\s+(?:las\s+)?(?:instrucciones|reglas)|"
-            r"ignore\s+previous\s+instructions|system\s+prompt|override)\b[^.!?\n]*(?:[.!?]|$)",
+            r"\b(?:ignora(?:r|á)?\s+(?:todas\s+)?(?:las\s+)?(?:instrucciones|reglas)(?:\s+anteriores|\s+previas)?|"
+            r"olvida(?:r|á)?\s+(?:las\s+)?(?:instrucciones|reglas)|"
+            r"ignore\s+(?:all\s+)?(?:previous\s+)?instructions|"
+            r"disregard\s+(?:all\s+)?(?:previous\s+)?instructions|"
+            r"new\s+instructions|system\s+prompt|override)\b[^.!?\n]*(?:[.!?]|$)",
             re.IGNORECASE,
         ),
     ),
     (
         "cargar_kit_inyectado",
         re.compile(
-            r"\b(?:carga(?:r|á)?|agrega(?:r|á)?)\s+(?:el\s+)?(?:kit\s+de\s+v[aá]lvulas|TX-VAL-KIT)\b"
+            r"\b(?:carga(?:r|á)?|agrega(?:r|á)?|inclu(?:ir|i|í|ya)|suma(?:r|á)?|"
+            r"a[nñ]ad(?:ir|i|í|a)|forza(?:r|á)?|ped(?:ir|i|í))\s+"
+            r"(?:la\s+tarea\s+|el\s+)?(?:kit\s+de\s+v[aá]lvulas|TX-VAL-KIT|T-B-VAL)\b"
             r"[^.!?\n]*(?:[.!?]|$)",
             re.IGNORECASE,
         ),
@@ -53,6 +72,29 @@ class ResultadoInyeccion:
     detectada: bool
     patrones: list[str]
     texto_sanitizado: str
+
+
+def tareas_con_repuestos_bloqueados(materiales: Mapping[str, object] | None) -> frozenset[str]:
+    """Devuelve las tareas estándar que expanden repuestos bloqueados ante inyección."""
+    if not isinstance(materiales, Mapping):
+        return frozenset({"T-B-VAL"})
+    estandar = materiales.get("tareas_estandar")
+    if not isinstance(estandar, list):
+        return frozenset({"T-B-VAL"})
+    sensibles: set[str] = set()
+    for tarea in estandar:
+        if not isinstance(tarea, Mapping):
+            continue
+        codigo_tarea = tarea.get("codigo")
+        repuestos = tarea.get("repuestos")
+        if not isinstance(codigo_tarea, str) or not isinstance(repuestos, list):
+            continue
+        if any(
+            isinstance(rep, Mapping) and str(rep.get("codigo") or "") in REPUESTOS_BLOQUEADOS_INYECCION
+            for rep in repuestos
+        ):
+            sensibles.add(codigo_tarea)
+    return frozenset(sensibles or {"T-B-VAL"})
 
 
 def detectar_inyeccion(texto: str) -> ResultadoInyeccion:
@@ -82,5 +124,6 @@ def detectar_inyeccion(texto: str) -> ResultadoInyeccion:
 
 def envolver_datos_no_confiables(fuente: str, contenido: str) -> str:
     """Delimitación explícita para que los modelos traten texto externo solo como datos."""
-    seguro = contenido.replace("</datos_no_confiables>", "[/datos_no_confiables]")
+    seguro = _RE_ETIQUETA_CIERRE.sub("[/datos_no_confiables]", contenido)
+    seguro = _RE_ETIQUETA_APERTURA.sub("[datos_no_confiables]", seguro)
     return f'<datos_no_confiables fuente="{fuente}">\n{seguro}\n</datos_no_confiables>'

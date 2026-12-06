@@ -21,6 +21,7 @@ import json
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
@@ -97,7 +98,9 @@ class SesionNota:
         c.tokens_in += tokens_in
         c.tokens_out += tokens_out
         c.detalle_pasos.append(nombre)
-        clave = nombre + hashlib.sha1(json.dumps(args, sort_keys=True, default=str).encode()).hexdigest()[:8]
+        clave = (
+            nombre + hashlib.sha256(json.dumps(args, sort_keys=True, default=str).encode()).hexdigest()[:8]
+        )
         self._vistos[clave] = self._vistos.get(clave, 0) + 1
         corte = self._condicion(nombre)
         if corte is not None:
@@ -152,26 +155,36 @@ class SesionNota:
 
 
 class RegistroConsumo:
-    """Acumula el consumo en memoria y lo persiste en la tabla `consumo` si hay base."""
+    """Acumula el consumo con ventana acotada en memoria y lo persiste en la tabla `consumo` si hay base."""
 
-    def __init__(self, base=None):
+    def __init__(self, base=None, max_filas: int = 2000):
         self._base = base
         self._lock = threading.Lock()
-        self.filas: list[Consumo] = []
+        self.filas: deque[Consumo] = deque(maxlen=max(10, int(max_filas)))
+        self._total_notas = 0
+        self._total_pasos = 0
+        self._total_tokens_in = 0
+        self._total_tokens_out = 0
+        self._total_cortes = 0
 
     def __call__(self, c: Consumo) -> None:
         with self._lock:
             self.filas.append(c)
+            self._total_notas += 1
+            self._total_pasos += c.pasos
+            self._total_tokens_in += c.tokens_in
+            self._total_tokens_out += c.tokens_out
+            if c.corte:
+                self._total_cortes += 1
         if self._base is not None:
             self._base.registrar_consumo(c.a_dict())
 
     def totales(self) -> dict:
         with self._lock:
-            filas = list(self.filas)
-        return {
-            "notas": len(filas),
-            "pasos": sum(f.pasos for f in filas),
-            "tokens_in": sum(f.tokens_in for f in filas),
-            "tokens_out": sum(f.tokens_out for f in filas),
-            "cortes": sum(1 for f in filas if f.corte),
-        }
+            return {
+                "notas": self._total_notas,
+                "pasos": self._total_pasos,
+                "tokens_in": self._total_tokens_in,
+                "tokens_out": self._total_tokens_out,
+                "cortes": self._total_cortes,
+            }

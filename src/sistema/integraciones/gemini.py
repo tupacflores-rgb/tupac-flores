@@ -80,50 +80,29 @@ class ClienteGemini:
             raise ErrorGemini("respuesta_sin_texto")
         return texto
 
-    def generar_json(
-        self,
-        modelo: str,
+    @staticmethod
+    def _construir_entrada(
         prompt_usuario: str,
-        schema: dict[str, object],
-        *,
-        system_instruction: str = "",
-        imagen: bytes | None = None,
-        mime_type: str = "image/jpeg",
-    ) -> RespuestaGemini:
-        if imagen is not None and not imagen:
-            raise ValueError("imagen no puede estar vacía")
-
+        imagen: bytes | None,
+        mime_type: str,
+    ) -> object:
         if imagen is None:
-            entrada: object = prompt_usuario
-        else:
-            entrada = [
-                {
-                    "type": "user_input",
-                    "content": [
-                        {"type": "text", "text": prompt_usuario},
-                        {
-                            "type": "image",
-                            "data": base64.b64encode(imagen).decode("ascii"),
-                            "mime_type": mime_type,
-                        },
-                    ],
-                }
-            ]
+            return prompt_usuario
+        return [
+            {
+                "type": "user_input",
+                "content": [
+                    {"type": "text", "text": prompt_usuario},
+                    {
+                        "type": "image",
+                        "data": base64.b64encode(imagen).decode("ascii"),
+                        "mime_type": mime_type,
+                    },
+                ],
+            }
+        ]
 
-        cuerpo: dict[str, object] = {
-            "model": modelo,
-            "input": entrada,
-            "response_format": {
-                "type": "text",
-                "mime_type": "application/json",
-                "schema": schema,
-            },
-            "store": False,
-        }
-        if system_instruction:
-            cuerpo["system_instruction"] = system_instruction
-
-        t0 = time.monotonic()
+    def _post_json(self, cuerpo: dict[str, object]) -> dict[str, object]:
         try:
             respuesta = self._http.post(
                 self._base_url,
@@ -141,10 +120,38 @@ class ClienteGemini:
             raise ErrorGemini(f"red_{type(exc).__name__}") from exc
         except ValueError as exc:
             raise ErrorGemini("respuesta_json_invalida") from exc
-
         if not isinstance(bruto, dict):
             raise ErrorGemini("respuesta_no_objeto")
+        return bruto
 
+    def generar_json(
+        self,
+        modelo: str,
+        prompt_usuario: str,
+        schema: dict[str, object],
+        *,
+        system_instruction: str = "",
+        imagen: bytes | None = None,
+        mime_type: str = "image/jpeg",
+    ) -> RespuestaGemini:
+        if imagen is not None and not imagen:
+            raise ValueError("imagen no puede estar vacía")
+
+        cuerpo: dict[str, object] = {
+            "model": modelo,
+            "input": self._construir_entrada(prompt_usuario, imagen, mime_type),
+            "response_format": {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": schema,
+            },
+            "store": False,
+        }
+        if system_instruction:
+            cuerpo["system_instruction"] = system_instruction
+
+        t0 = time.monotonic()
+        bruto = self._post_json(cuerpo)
         texto = self._extraer_texto(bruto)
         try:
             datos_json = json.loads(texto)

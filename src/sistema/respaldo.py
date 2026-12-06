@@ -15,7 +15,6 @@ Reglas que no se negocian:
 # ruff: noqa: E501  (el prompt y los ejemplos son texto)
 from __future__ import annotations
 
-import json
 import logging
 import re
 from dataclasses import dataclass
@@ -37,7 +36,13 @@ from .dominio.parte import (
 )
 from .flujo import CallbackConsumo
 from .seguridad.inyeccion import detectar_inyeccion, envolver_datos_no_confiables
-from .versionado import SYSTEM_RESPALDO_EXTRACCION_INTRO
+from .versionado import (
+    EJEMPLOS_RESPALDO,
+    PROMPTS,
+    SYSTEM_RESPALDO_EXTRACCION_EJEMPLOS,
+    SYSTEM_RESPALDO_EXTRACCION_INTRO,
+    SYSTEM_RESPALDO_EXTRACCION_REGLAS,
+)
 from .voz.numeros import leer
 from .voz.texto import normalizar
 
@@ -98,32 +103,16 @@ def esquema_para(cat: Catalogo):
     )
 
 
-EJEMPLOS = (
-    ("La uno está en ciento doce kilos de descarga, el rodamiento me dio sesenta grados con la pistola.",
-     [{"tag": "B-101", "variable": "presion_descarga_local", "valor": 112, "unidad": "kg/cm2", "observacion": None},
-      {"tag": "B-101", "variable": "temperatura_rodamiento_ir", "valor": 60, "unidad": "degC", "observacion": None}]),
-    ("El pulmón está en tres coma nueve metros.",
-     [{"tag": "TK-301", "variable": "nivel", "valor": 3.9, "unidad": "m", "observacion": None}]),
-    ("La tres está parada, en reserva.",
-     [{"tag": "B-103", "variable": "estado", "valor": None, "unidad": None, "observacion": "parada, en reserva"}]),
-    ("El filtro A me dio uno coma tres de diferencial.",
-     [{"tag": "F-201A", "variable": "presion_diferencial", "valor": 1.3, "unidad": "kg/cm2", "observacion": None}]),
-)  # fmt: skip
+EJEMPLOS = EJEMPLOS_RESPALDO
 
 
 def prompt_sistema(cat: Catalogo) -> str:
     equipos = "\n".join(f"- {e.tag} ({e.tipo}): {', '.join(e.nombres[:4])}" for e in cat.equipos.values())
-    ejemplos = "\n".join(
-        f"Nota: {texto}\nFilas: {json.dumps(filas, ensure_ascii=False)}" for texto, filas in EJEMPLOS
-    )
     return (
         f"{SYSTEM_RESPALDO_EXTRACCION_INTRO}\n"
         f"Equipos:\n{equipos}\n"
-        "Variables: presion_descarga_local (bombas; kg/cm2, psi o bar), temperatura_rodamiento_ir (degC), "
-        "presion_diferencial (filtros; kg/cm2), nivel (tanque; m). Sin número (valor null, texto en observacion): "
-        "goteo_empaquetadura, estado, ruido, nivel_aceite_visor, estado_correas. «kilos» son kg/cm2. Si no se "
-        "dijo la unidad de una presión de bomba, unidad null. Sin nada que reportar: filas vacías.\n"
-        f"Ejemplos:\n{ejemplos}"
+        f"{SYSTEM_RESPALDO_EXTRACCION_REGLAS}\n"
+        f"Ejemplos:\n{SYSTEM_RESPALDO_EXTRACCION_EJEMPLOS}"
     )
 
 
@@ -177,7 +166,12 @@ class RespaldoLLM:
             sesion.cerrar()
             return None
         consumo = sesion.cerrar()
+        if isinstance(salida, dict):
+            salida = ParteLLM.model_validate(salida)
+        elif not isinstance(salida, ParteLLM):  # el esquema restringido al catálogo -> ParteLLM de FilaParte
+            salida = ParteLLM(filas=[FilaParte(**f.model_dump()) for f in salida.filas])
         if self._decisiones is not None:
+            prompt_info = PROMPTS["extraccion_parte"]
             self._decisiones.registrar(
                 nota_id,
                 tarea,
@@ -186,11 +180,12 @@ class RespaldoLLM:
                 tokens_in=consumo.tokens_in,
                 tokens_out=consumo.tokens_out,
                 ms=consumo.ms,
+                resultado={
+                    "prompt_version": prompt_info.version,
+                    "prompt_sha256": prompt_info.sha256,
+                    "filas": len(salida.filas),
+                },
             )
-        if isinstance(salida, dict):
-            salida = ParteLLM.model_validate(salida)
-        elif not isinstance(salida, ParteLLM):  # el esquema restringido al catálogo -> ParteLLM de FilaParte
-            salida = ParteLLM(filas=[FilaParte(**f.model_dump()) for f in salida.filas])
         return salida
 
     # -- usos --------------------------------------------------------------------------------------------
