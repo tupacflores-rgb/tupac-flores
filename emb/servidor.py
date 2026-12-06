@@ -17,6 +17,7 @@ import logging
 import os
 import threading
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import numpy as np
@@ -29,13 +30,13 @@ from pydantic import BaseModel, ConfigDict, Field
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s emb: %(message)s")
 log = logging.getLogger("emb")
 
-DATABASE_URL = os.environ["DATABASE_URL"]
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
 PASAJES = Path(os.environ.get("PASAJES", "/modelos/pasajes.npz"))
 DATOS = Path(os.environ.get("DATOS", "/datos/documentos"))
 
-app = FastAPI(title="Embeddings")
 _emb: Embedder | None = None
 _listo = threading.Event()
+_error_carga: str | None = None
 _un_trabajo = threading.Lock()
 
 ESQUEMA = """
@@ -68,6 +69,8 @@ def _vector(v: np.ndarray) -> str:
 
 
 def _cargar_pgvector() -> None:
+    if not DATABASE_URL:
+        raise RuntimeError("DATABASE_URL no definida")
     datos = np.load(PASAJES)
     pasajes = json.loads(PASAJES.with_suffix(".json").read_text(encoding="utf-8"))
     huella = hashlib.sha256(PASAJES.read_bytes()).hexdigest()[:16]
@@ -87,31 +90,50 @@ def _cargar_pgvector() -> None:
                         cur.execute(
                             INSERTAR,
                             (
-                                m["id"], f.cita, f.documento, f.seccion, f.titulo,
-                                f.fabricante, list(f.equipos), f.vigente, f.aplica, huella,
-                                _vector(datos["con_prefijo"][i]), _vector(datos["sin_prefijo"][i]),
+                                m["id"],
+                                f.cita,
+                                f.documento,
+                                f.seccion,
+                                f.titulo,
+                                f.fabricante,
+                                list(f.equipos),
+                                f.vigente,
+                                f.aplica,
+                                huella,
+                                _vector(datos["con_prefijo"][i]),
+                                _vector(datos["sin_prefijo"][i]),
                             ),
-                        )  # fmt: skip
+                        )
                 log.info("cargados %d pasajes en pgvector (huella %s)", len(pasajes["meta"]), huella)
                 return
         except psycopg.Error as e:
-            log.warning("base no disponible todavía: %s", str(e).strip().splitlines()[0] if str(e) else e)
+            msg = str(e).strip().splitlines()[0] if str(e) else str(e)
+            log.warning("base no disponible todavía: %s", msg)
             time.sleep(1.0)
 
 
 def _arrancar() -> None:
-    global _emb
+    global _emb, _error_carga
     t0 = time.perf_counter()
-    _emb = Embedder()
-    _emb.embed(["calentamiento"], "query")
-    _cargar_pgvector()
-    _listo.set()
-    log.info("modelo cargado y pasajes en pgvector en %.1f s", time.perf_counter() - t0)
+    try:
+        emb = Embedder()
+        emb.embed(["calentamiento"], "query")
+        _emb = emb
+        _cargar_pgvector()
+        _listo.set()
+        log.info("modelo cargado y pasajes en pgvector en %.1f s", time.perf_counter() - t0)
+    except Exception as exc:
+        _error_carga = f"{type(exc).__name__}: {exc}"
+        log.exception("error crítico cargando servicio emb: %s", _error_carga)
 
 
-@app.on_event("startup")
-def _inicio() -> None:
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
     threading.Thread(target=_arrancar, name="arranque", daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Embeddings", lifespan=_lifespan)
 
 
 class PedidoEmbed(BaseModel):
@@ -127,38 +149,46 @@ class PedidoBuscar(BaseModel):
     k: int = Field(default=10, ge=1, le=50)
     prefijos: bool = True
     incluir_vencidos: bool = False
+    equipo: str | None = Field(default=None, max_length=32)
+
+
+def _asegurar_listo() -> Embedder:
+    if _error_carga is not None:
+        raise HTTPException(500, f"error de carga: {_error_carga}")
+    if not _listo.is_set() or _emb is None:
+        raise HTTPException(503, "cargando")
+    return _emb
 
 
 @app.get("/salud")
 def salud() -> dict:
-    if not _listo.is_set():
-        raise HTTPException(503, "cargando")
+    _asegurar_listo()
     return {"ok": True}
 
 
 @app.post("/embed")
 def embed(p: PedidoEmbed) -> dict:
-    if not _listo.is_set():
-        raise HTTPException(503, "cargando")
+    modelo = _asegurar_listo()
     with _un_trabajo:
-        v = _emb.embed(p.textos, p.tipo, p.prefijo)
+        v = modelo.embed(p.textos, p.tipo, p.prefijo)
     return {"vectores": v.tolist()}
 
 
 @app.post("/buscar")
 def buscar(p: PedidoBuscar) -> dict:
-    if not _listo.is_set():
-        raise HTTPException(503, "cargando")
+    modelo = _asegurar_listo()
     t0 = time.perf_counter()
     with _un_trabajo:
-        q = _emb.embed([p.pregunta], "query", p.prefijos)[0]
+        q = modelo.embed([p.pregunta], "query", p.prefijos)[0]
     columna = "embedding" if p.prefijos else "embedding_sp"
     vec = _vector(q)
     with psycopg.connect(DATABASE_URL, autocommit=True, connect_timeout=3) as con:
         filas = con.execute(
             f"SELECT cita, 1 - ({columna} <=> %s::vector) AS coseno, vigente, aplica FROM fragmento_vec "
-            f"WHERE (%s OR vigente) ORDER BY {columna} <=> %s::vector LIMIT %s",
-            (vec, p.incluir_vencidos, vec, p.k * 4),
+            f"WHERE (%s OR vigente) "
+            f"AND (%s::text IS NULL OR cardinality(equipos) = 0 OR %s = ANY(equipos)) "
+            f"ORDER BY {columna} <=> %s::vector LIMIT %s",
+            (vec, p.incluir_vencidos, p.equipo, p.equipo, vec, p.k * 4),
         ).fetchall()
     vistas, resultados = set(), []
     for cita, coseno, vigente, aplica in filas:  # una cita puede tener varios pasajes: queda el mejor

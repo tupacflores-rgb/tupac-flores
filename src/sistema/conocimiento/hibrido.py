@@ -27,15 +27,36 @@ CANDIDATOS = 30
 class ClienteEmb:
     def __init__(self, url: str, timeout_s: float = 3.0, http: httpx.Client | None = None):
         # Directo por planta-lan, nunca por el proxy del enlace.
+        self._owns_http = http is None
         self._http = http or httpx.Client(base_url=url, timeout=timeout_s, trust_env=False)
 
+    def close(self) -> None:
+        if self._owns_http:
+            self._http.close()
+
+    def __enter__(self) -> ClienteEmb:
+        return self
+
+    def __exit__(self, *_args) -> None:
+        self.close()
+
     def buscar(
-        self, pregunta: str, k: int, prefijos: bool = True, incluir_vencidos: bool = False
+        self,
+        pregunta: str,
+        k: int,
+        prefijos: bool = True,
+        incluir_vencidos: bool = False,
+        equipo: str | None = None,
     ) -> list[dict]:
-        r = self._http.post(
-            "/buscar",
-            json={"pregunta": pregunta, "k": k, "prefijos": prefijos, "incluir_vencidos": incluir_vencidos},
-        )
+        cuerpo: dict[str, object] = {
+            "pregunta": pregunta,
+            "k": k,
+            "prefijos": prefijos,
+            "incluir_vencidos": incluir_vencidos,
+        }
+        if equipo is not None:
+            cuerpo["equipo"] = equipo
+        r = self._http.post("/buscar", json=cuerpo)
         r.raise_for_status()
         return r.json()["resultados"]
 
@@ -47,39 +68,59 @@ class RecuperadorHibrido:
         self.prefijos = prefijos
         self._por_cita = {f.cita: f for f in lexico.fragmentos}
 
-    def denso(self, pregunta: str, k: int, incluir_vencidos: bool = False) -> list[str]:
+    def denso(
+        self,
+        pregunta: str,
+        k: int,
+        incluir_vencidos: bool = False,
+        equipo: str | None = None,
+    ) -> list[str]:
         if self.emb is None:
             return []
         try:
-            return [r["cita"] for r in self.emb.buscar(pregunta, k, self.prefijos, incluir_vencidos)]
+            if equipo is not None and isinstance(self.emb, ClienteEmb):
+                resultados = self.emb.buscar(pregunta, k, self.prefijos, incluir_vencidos, equipo=equipo)
+            else:
+                resultados = self.emb.buscar(pregunta, k, self.prefijos, incluir_vencidos)
+            return [r["cita"] for r in resultados]
         except (httpx.HTTPError, KeyError, ValueError) as e:
             log.warning("búsqueda densa no disponible (%s): sigo solo con el léxico", e)
             return []
 
+    def _cumple_filtros(
+        self, cita: str, incluir_vencidos: bool, equipo: str | None, documento: str | None
+    ) -> bool:
+        f = self._por_cita.get(cita)
+        if f is None:
+            return False
+        if not f.vigente and not incluir_vencidos:
+            return False
+        if documento and f.documento != documento:
+            return False
+        return not (equipo and f.equipos and equipo not in f.equipos)
+
     def buscar(
         self, pregunta: str, k: int = 5, *, incluir_vencidos: bool = False, **filtros
     ) -> list[Resultado]:
+        equipo = filtros.get("equipo")
+        documento = filtros.get("documento")
         lexico = [
             r.cita
             for r in self.lexico.buscar(pregunta, CANDIDATOS, incluir_vencidos=incluir_vencidos, **filtros)
         ]
-        denso = (
-            []
-            if filtros.get("equipo") or filtros.get("documento")
-            else self.denso(pregunta, CANDIDATOS, incluir_vencidos)
-        )
+        denso = self.denso(pregunta, CANDIDATOS, incluir_vencidos, equipo=equipo)
         puntaje: dict[str, float] = {}
         for peso, ranking in ((PESO_LEXICO, lexico), (PESO_DENSO, denso)):
             for pos, cita in enumerate(ranking):
+                if not self._cumple_filtros(cita, incluir_vencidos, equipo, documento):
+                    continue
                 puntaje[cita] = puntaje.get(cita, 0.0) + peso / (K_RRF + pos + 1)
         for cita in puntaje:
-            f = self._por_cita.get(cita)
-            if f is not None and not f.aplica:
+            f = self._por_cita[cita]
+            if not f.aplica:
                 puntaje[cita] *= PENALIZACION_NO_APLICA
         orden = sorted(puntaje, key=lambda c: -puntaje[c])[:k]
-        return [
-            Resultado(self._por_cita[c], round(puntaje[c] * 1000, 4)) for c in orden if c in self._por_cita
-        ]
+        return [Resultado(self._por_cita[c], round(puntaje[c] * 1000, 4)) for c in orden]
 
     def citas(self, pregunta: str, k: int, **filtros) -> list[str]:
         return [r.cita for r in self.buscar(pregunta, k, **filtros)]
