@@ -17,6 +17,7 @@ import logging
 import threading
 import time
 import wave
+from collections import OrderedDict
 from collections.abc import Callable
 
 from planta_contrato import NotaRecorrida
@@ -116,6 +117,31 @@ class _Cola:
                     p.duracion = float("inf")
 
 
+class _ConjuntoAcotado:
+    """Conjunto FIFO acotado para deduplicación en memoria sin fuga ante operación 24x7."""
+
+    def __init__(self, maxlen: int = 5000):
+        self._maxlen = max(10, int(maxlen))
+        self._items: OrderedDict[str, None] = OrderedDict()
+
+    def __contains__(self, clave: str) -> bool:
+        return clave in self._items
+
+    def add(self, clave: str) -> None:
+        if clave in self._items:
+            self._items.move_to_end(clave)
+            return
+        self._items[clave] = None
+        while len(self._items) > self._maxlen:
+            self._items.popitem(last=False)
+
+    def discard(self, clave: str) -> None:
+        self._items.pop(clave, None)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+
 class Pipeline:
     def __init__(
         self,
@@ -146,8 +172,9 @@ class Pipeline:
         self._max_intentos = max_intentos
         self._colas = {"seguridad": _Cola(api, True), "completa": _Cola(api, False)}
         self._lock = threading.Lock()
-        self._alertadas: set[str] = set()  # notas con alerta ya emitida (la salida tampoco duplica por id)
-        self._deteccion_rapida: dict[str, Deteccion] = {}
+        self._alertadas = _ConjuntoAcotado(maxlen=5000)
+        self._deteccion_rapida: OrderedDict[str, Deteccion] = OrderedDict()
+        self._max_detecciones = 2000
         self._armar_cadenas()
 
     def encolar(self, nota: NotaRecorrida) -> None:
@@ -254,6 +281,9 @@ class Pipeline:
         if d is not None:
             with self._lock:
                 self._deteccion_rapida[e["nota"].id] = d
+                self._deteccion_rapida.move_to_end(e["nota"].id)
+                while len(self._deteccion_rapida) > self._max_detecciones:
+                    self._deteccion_rapida.popitem(last=False)
             self._alertar(e["nota"], d, e["t0"], "pasada rápida")
         return e
 

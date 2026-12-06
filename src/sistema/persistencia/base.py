@@ -1,17 +1,16 @@
-"""Acceso a PostgreSQL con conexiones cortas y reintentos.
-
-Cada operación abre su conexión (la base está en la misma red y el volumen de mensajes es bajo). Así una
-caída o un reinicio de la base no deja conexiones muertas en ningún worker.
-"""
+"""Acceso a PostgreSQL con pool de conexiones (`psycopg_pool`) y reintentos."""
 
 from __future__ import annotations
 
 import json
 import logging
 import threading
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import datetime
 
 import psycopg
+from psycopg_pool import ConnectionPool
 
 from .esquema import ESQUEMA
 
@@ -36,15 +35,49 @@ TABLAS_REQUERIDAS = frozenset(
 
 
 class Base:
-    def __init__(self, url: str):
+    def __init__(self, url: str, *, min_pool: int = 1, max_pool: int = 5):
         self.url = url
         self.lista = threading.Event()
+        self._min_pool = min_pool
+        self._max_pool = max_pool
+        self._pool_lock = threading.Lock()
+        self._pool: ConnectionPool | None = None
 
-    def conectar(self, statement_timeout_ms: int | None = None) -> psycopg.Connection:
-        opciones = {"autocommit": True, "connect_timeout": 3}
-        if statement_timeout_ms:
-            opciones["options"] = f"-c statement_timeout={int(statement_timeout_ms)}"
-        return psycopg.connect(self.url, **opciones)
+    def _obtener_pool(self) -> ConnectionPool:
+        with self._pool_lock:
+            if self._pool is None:
+                self._pool = ConnectionPool(
+                    self.url,
+                    min_size=self._min_pool,
+                    max_size=self._max_pool,
+                    kwargs={"autocommit": True, "connect_timeout": 3},
+                    timeout=3.0,
+                    reconnect_timeout=5.0,
+                    check=ConnectionPool.check_connection,
+                    open=True,
+                )
+            return self._pool
+
+    def cerrar(self) -> None:
+        with self._pool_lock:
+            if self._pool is not None:
+                self._pool.close()
+                self._pool = None
+
+    @contextmanager
+    def conectar(self, statement_timeout_ms: int | None = None) -> Generator[psycopg.Connection, None, None]:
+        pool = self._obtener_pool()
+        with pool.connection(timeout=3.0) as con:
+            if statement_timeout_ms:
+                con.execute(f"SET statement_timeout = {int(statement_timeout_ms)}")
+            try:
+                yield con
+            finally:
+                if statement_timeout_ms and not con.closed:
+                    try:
+                        con.execute("SET statement_timeout = 0")
+                    except psycopg.Error:
+                        pass
 
     def ejecutar(
         self, sql: str, params: tuple | dict | None = None, timeout_ms: int | None = None
@@ -465,6 +498,11 @@ class Base:
             "cola_sincronizacion": borrar(
                 "DELETE FROM cola_sincronizacion WHERE estado = 'sincronizada' "
                 "AND sincronizado < now() - make_interval(days => %s)",
+                (dias_dedup,),
+            ),
+            "foto": borrar(
+                "DELETE FROM foto WHERE estado = 'descargada' "
+                "AND actualizado < now() - make_interval(days => %s)",
                 (dias_dedup,),
             ),
             "consumo": borrar(

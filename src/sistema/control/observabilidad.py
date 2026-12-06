@@ -8,11 +8,13 @@ import statistics
 import threading
 import time
 from collections import deque
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
 
 CORRELATION_ID: ContextVar[str | None] = ContextVar("correlation_id", default=None)
 
@@ -175,3 +177,83 @@ class RegistroMetricas:
             lineas.append(f'sistema_{k}_ms{{quantile="0.5"}} {stats["p50_ms"]}')
             lineas.append(f'sistema_{k}_ms{{quantile="0.95"}} {stats["p95_ms"]}')
         return "\n".join(lineas) + ("\n" if lineas else "")
+
+
+class ServidorObservabilidad:
+    """Servidor HTTP interno (`ThreadingHTTPServer`) para `/salud`, `/listo`, `/metrics` y `/trazas/<id>`."""
+
+    def __init__(
+        self,
+        metricas: RegistroMetricas,
+        trazador: Trazador,
+        *,
+        salud_fn: Callable[[], dict[str, object]],
+        listo_fn: Callable[[], bool],
+        host: str = "0.0.0.0",
+        puerto: int = 8080,
+    ):
+        self._metricas = metricas
+        self._trazador = trazador
+        self._salud_fn = salud_fn
+        self._listo_fn = listo_fn
+        self._httpd = ThreadingHTTPServer((host, puerto), self._crear_handler())
+
+    @property
+    def puerto(self) -> int:
+        return int(self._httpd.server_address[1])
+
+    def _crear_handler(self) -> type[BaseHTTPRequestHandler]:
+        srv = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def _responder(self, status: int, content_type: str, cuerpo: str) -> None:
+                data = cuerpo.encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self) -> None:
+                ruta = self.path.split("?", 1)[0]
+                if ruta == "/salud":
+                    datos = srv._salud_fn()
+                    status = 200 if datos.get("ok", True) else 503
+                    self._responder(status, "application/json; charset=utf-8", json.dumps(datos))
+                elif ruta == "/listo":
+                    ok = bool(srv._listo_fn())
+                    self._responder(
+                        200 if ok else 503,
+                        "application/json; charset=utf-8",
+                        json.dumps({"listo": ok}),
+                    )
+                elif ruta == "/metrics":
+                    srv._salud_fn()  # refresca gauges vivos antes de exportar
+                    texto = srv._metricas.exportar_prometheus()
+                    self._responder(200, "text/plain; version=0.0.4; charset=utf-8", texto)
+                elif ruta.startswith("/trazas/"):
+                    cid = unquote(ruta.removeprefix("/trazas/"))
+                    trazas = srv._trazador.trazas_de(cid)
+                    self._responder(
+                        200,
+                        "application/json; charset=utf-8",
+                        json.dumps({"correlation_id": cid, "trazas": trazas}, ensure_ascii=False),
+                    )
+                else:
+                    self._responder(404, "application/json; charset=utf-8", '{"error": "no_encontrado"}')
+
+        return Handler
+
+    def correr(self, parar: threading.Event) -> None:
+        self._httpd.timeout = 0.5
+        try:
+            while not parar.is_set():
+                self._httpd.handle_request()
+        finally:
+            self._httpd.server_close()
+
+    def cerrar(self) -> None:
+        self._httpd.server_close()

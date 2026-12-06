@@ -22,9 +22,12 @@ import os
 import queue
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
+
+import psycopg
 
 log = logging.getLogger("sistema.fotos")
 
@@ -61,6 +64,7 @@ class Fotos:
         base=None,
         espera_reintento_s: float = 30.0,
         reloj: Callable[[], float] = time.monotonic,
+        max_fotos: int = 2000,
     ):
         """`descargar(url)`: los bytes o levanta; trae su timeout y reintentos (PlantaApi.descargar)."""
         self._descargar = descargar
@@ -68,11 +72,20 @@ class Fotos:
         self._base = base
         self._espera = espera_reintento_s
         self._reloj = reloj
+        self._max_fotos = max(50, int(max_fotos))
         self._lock = threading.Lock()
-        self._fotos: dict[str, Foto] = {}
+        self._fotos: OrderedDict[str, Foto] = OrderedDict()
         self._proximo: dict[str, float] = {}  # url -> cuándo se puede reintentar
         self._cola: queue.Queue[str] = queue.Queue()
         self._recuperado = False
+
+    def _evictar_si_excede(self) -> None:
+        while len(self._fotos) > self._max_fotos:
+            victima = next((u for u, f in self._fotos.items() if f.descargada), None)
+            if victima is None:
+                break
+            self._fotos.pop(victima, None)
+            self._proximo.pop(victima, None)
 
     # -- alta ---------------------------------------------------------------------------------------
 
@@ -82,8 +95,10 @@ class Fotos:
             with self._lock:
                 if url in self._fotos:
                     continue
-                self._fotos[url] = Foto(url, nota_id)
-            self._persistir(self._fotos[url])
+                foto = Foto(url, nota_id)
+                self._fotos[url] = foto
+                self._evictar_si_excede()
+            self._persistir(foto)
             self._cola.put(url)
 
     def info(self, url: str | None) -> Foto | None:
@@ -100,6 +115,28 @@ class Fotos:
         with self._lock:
             return [f for f in self._fotos.values() if not f.descargada]
 
+    def leer_bytes(self, url: str) -> bytes | None:
+        """Devuelve los bytes ya descargados en disco sin repetir descarga HTTP, o None si no existe."""
+        foto = self.info(url)
+        ruta_str = foto.ruta if (foto is not None and foto.descargada) else None
+        if ruta_str is None and self._base is not None:
+            try:
+                fila = self._base.foto_por_url(url)
+                if fila and fila[0] == "descargada" and isinstance(fila[2], str):
+                    ruta_str = fila[2]
+            except (psycopg.Error, OSError, ValueError) as exc:
+                log.warning("no se pudo consultar ruta de foto %s en base: %s", url, exc)
+        if not ruta_str:
+            return None
+        ruta = Path(ruta_str)
+        if not ruta.is_file():
+            return None
+        try:
+            return ruta.read_bytes()
+        except OSError as exc:
+            log.warning("no se pudo leer foto local %s: %s", ruta, exc)
+            return None
+
     # -- descarga -----------------------------------------------------------------------------------
 
     def intentar(self, url: str) -> Foto:
@@ -115,10 +152,17 @@ class Fotos:
             sha = hashlib.sha256(contenido).hexdigest()
             ruta = self._guardar(sha, url, contenido)
             nueva = replace(
-                foto, estado="descargada", sha256=sha, ruta=str(ruta), bytes=len(contenido),
-                intentos=foto.intentos + 1, error=None,
-            )  # fmt: skip
+                foto,
+                estado="descargada",
+                sha256=sha,
+                ruta=str(ruta),
+                bytes=len(contenido),
+                intentos=foto.intentos + 1,
+                error=None,
+            )
             log.info("foto %s guardada (%d bytes, sha256 %s)", url, len(contenido), sha[:12])
+            with self._lock:
+                self._proximo.pop(url, None)
         except Exception as e:  # sin red, timeout, disco: se guarda la URL y queda pendiente
             nueva = replace(
                 foto, estado="pendiente", intentos=foto.intentos + 1, error=f"{type(e).__name__}: {e}"
@@ -128,6 +172,8 @@ class Fotos:
                 self._proximo[url] = self._reloj() + self._espera
         with self._lock:
             self._fotos[url] = nueva
+            self._fotos.move_to_end(url)
+            self._evictar_si_excede()
         self._persistir(nueva)
         return nueva
 
@@ -146,6 +192,28 @@ class Fotos:
         os.replace(temporal, destino)
         return destino
 
+    def purgar_disco(self, dias: int = 7) -> int:
+        """Elimina archivos de fotos más antiguos que `dias` días y directorios vacíos."""
+        if not self._dir.exists():
+            return 0
+        corte = time.time() - max(0, int(dias)) * 86400
+        borradas = 0
+        for archivo in self._dir.rglob("*"):
+            if not archivo.is_file():
+                continue
+            try:
+                if archivo.stat().st_mtime < corte:
+                    archivo.unlink()
+                    borradas += 1
+            except OSError as exc:
+                log.warning("no se pudo purgar archivo de foto %s: %s", archivo, exc)
+        for sub in sorted((d for d in self._dir.rglob("*") if d.is_dir()), reverse=True):
+            try:
+                sub.rmdir()
+            except OSError:
+                pass
+        return borradas
+
     # -- worker -------------------------------------------------------------------------------------
 
     def recuperar(self) -> None:
@@ -154,7 +222,7 @@ class Fotos:
             return
         try:
             filas = self._base.fotos_pendientes()
-        except Exception as e:
+        except (psycopg.Error, OSError, ValueError) as e:
             log.warning("no se pudieron leer las fotos pendientes (%s); se reintenta", e)
             return
         self._recuperado = True
@@ -163,6 +231,7 @@ class Fotos:
                 if url in self._fotos:
                     continue
                 self._fotos[url] = Foto(url, nota_id)
+                self._evictar_si_excede()
             self._cola.put(url)
 
     def correr(self, parar: threading.Event) -> None:
@@ -187,7 +256,8 @@ class Fotos:
             vencidas = [
                 u for u, f in self._fotos.items() if not f.descargada and self._proximo.get(u, 0.0) <= ahora
             ]
-        enlistadas = set(self._cola.queue)
+        with self._cola.mutex:
+            enlistadas = set(self._cola.queue)
         for u in vencidas:
             if u not in enlistadas:
                 self._cola.put(u)
@@ -201,5 +271,6 @@ class Fotos:
             self._base.guardar_foto(
                 f.url, f.nota_id, f.estado, f.sha256, f.ruta, f.bytes, f.intentos, f.error
             )
-        except Exception as e:  # la base caída no frena la descarga: queda en memoria
+        except (psycopg.Error, OSError, ValueError) as e:
+            # La base caída no frena la descarga: queda en memoria.
             log.warning("no se pudo persistir la foto %s (%s)", f.url, e)

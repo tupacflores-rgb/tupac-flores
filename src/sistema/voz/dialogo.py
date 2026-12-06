@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -108,9 +109,11 @@ class Dialogo:
         self._catalogo = catalogo
         self._reloj = reloj
         self.al_confirmar = al_confirmar
-        self._estados: dict[str, Estado] = {}
-        self._mensaje_nota: dict[str, str] = {}
-        self._cola: queue.Queue[tuple] = queue.Queue()
+        self._estados: OrderedDict[str, Estado] = OrderedDict()
+        self._mensaje_nota: OrderedDict[str, str] = OrderedDict()
+        self._max_estados = 500
+        self._max_mensajes = 2000
+        self._cola: queue.Queue[tuple] = queue.Queue(maxsize=2000)
 
     # -- entrada de trabajo --------------------------------------------------------------------------
 
@@ -138,6 +141,14 @@ class Dialogo:
 
     def _guardar(self, est: Estado) -> None:
         self._estados[est.nota_id] = est
+        self._estados.move_to_end(est.nota_id)
+        if len(self._estados) > self._max_estados:
+            cerrados = {EstadoParte.confirmado, EstadoParte.pendiente_validacion, EstadoParte.sin_filas}
+            victima = next((k for k, v in self._estados.items() if v.estado in cerrados), None)
+            if victima is None:
+                victima = next(iter(self._estados))
+            if victima != est.nota_id:
+                self._estados.pop(victima, None)
         try:
             self._base.guardar_dialogo(est.nota_id, est.a_dict())
         except Exception as e:
@@ -450,6 +461,9 @@ class Dialogo:
         mensaje_id = f"TAB-{est.nota_id}-{est.mensajes}"
         est.ultimo_mensaje_id = mensaje_id
         self._mensaje_nota[mensaje_id] = est.nota_id
+        self._mensaje_nota.move_to_end(mensaje_id)
+        while len(self._mensaje_nota) > self._max_mensajes:
+            self._mensaje_nota.popitem(last=False)
         self._guardar(est)  # antes de publicar: la respuesta puede llegar enseguida
         try:
             self._base.registrar_mensaje(mensaje_id, est.nota_id)

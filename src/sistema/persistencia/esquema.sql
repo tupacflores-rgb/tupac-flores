@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS nota (
     fotos         jsonb NOT NULL DEFAULT '[]',
     recibida_en   timestamptz NOT NULL DEFAULT now(),
     transcripcion text,
-    estado        text NOT NULL DEFAULT 'recibida'
+    estado        text NOT NULL DEFAULT 'recibida' CHECK (estado IN ('recibida', 'transcripta'))
 );
 
 -- Respuestas del operador en la tablet, también deduplicadas.
@@ -21,20 +21,20 @@ CREATE TABLE IF NOT EXISTS respuesta (
 
 -- Estado del diálogo con el operador por nota (sobrevive a un reinicio del agente).
 CREATE TABLE IF NOT EXISTS dialogo (
-    nota_id     text PRIMARY KEY,
+    nota_id     text PRIMARY KEY REFERENCES nota (nota_id) ON DELETE CASCADE,
     estado      jsonb NOT NULL,
     actualizado timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS mensaje_nota (
     mensaje_id text PRIMARY KEY,
-    nota_id    text NOT NULL
+    nota_id    text NOT NULL REFERENCES nota (nota_id) ON DELETE CASCADE
 );
 ALTER TABLE mensaje_nota ADD COLUMN IF NOT EXISTS creado timestamptz NOT NULL DEFAULT now();
 
 -- Consumo por nota y carril (pasos, tokens, milisegundos, motivo de corte). Ver control/presupuesto.py.
 CREATE TABLE IF NOT EXISTS consumo (
     id         bigserial PRIMARY KEY,
-    nota_id    text NOT NULL,
+    nota_id    text NOT NULL REFERENCES nota (nota_id) ON DELETE CASCADE,
     carril     text NOT NULL,
     pasos      integer NOT NULL,
     tokens_in  integer NOT NULL DEFAULT 0,
@@ -48,8 +48,8 @@ CREATE INDEX IF NOT EXISTS consumo_nota ON consumo (nota_id);
 -- Fotos de las notas: descargadas a un volumen con su sha256, o pendientes con la URL guardada. Ver fotos.py.
 CREATE TABLE IF NOT EXISTS foto (
     url          text PRIMARY KEY,
-    nota_id      text NOT NULL,
-    estado       text NOT NULL DEFAULT 'pendiente',
+    nota_id      text NOT NULL REFERENCES nota (nota_id) ON DELETE CASCADE,
+    estado       text NOT NULL DEFAULT 'pendiente' CHECK (estado IN ('pendiente', 'descargada')),
     sha256       text,
     ruta         text,
     bytes        integer,
@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS salida (
     id        text PRIMARY KEY,
     topico    text NOT NULL,
     payload   jsonb NOT NULL,
-    estado    text NOT NULL DEFAULT 'a_publicar',
+    estado    text NOT NULL DEFAULT 'a_publicar' CHECK (estado IN ('a_publicar', 'publicada', 'invalida')),
     creado    timestamptz NOT NULL DEFAULT now(),
     publicado timestamptz
 );
@@ -91,7 +91,19 @@ CREATE TABLE IF NOT EXISTS orden_workflow (
     orden_id    text PRIMARY KEY,
     equipo      text NOT NULL,
     tareas      jsonb NOT NULL,
-    estado      text NOT NULL,
+    estado      text NOT NULL CHECK (
+        estado IN (
+            'Borrador',
+            'PendienteAprobacion',
+            'Aprobada',
+            'Rechazada',
+            'Ejecutada',
+            'Ejecucion',
+            'Observada',
+            'Cerrada',
+            'Certificada'
+        )
+    ),
     actualizado timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS orden_workflow_abiertas
@@ -104,7 +116,7 @@ CREATE TABLE IF NOT EXISTS cola_sincronizacion (
     clave_idempotencia text NOT NULL UNIQUE,
     tipo               text NOT NULL,
     payload            jsonb NOT NULL DEFAULT '{}'::jsonb,
-    estado             text NOT NULL DEFAULT 'pendiente',
+    estado             text NOT NULL DEFAULT 'pendiente' CHECK (estado IN ('pendiente', 'sincronizada')),
     intentos           integer NOT NULL DEFAULT 0,
     ultimo_error       text,
     creado             timestamptz NOT NULL DEFAULT now(),
@@ -133,3 +145,46 @@ CREATE TABLE IF NOT EXISTS registro_decision (
 );
 CREATE INDEX IF NOT EXISTS registro_decision_corr
     ON registro_decision (correlation_id, ts);
+
+-- Migraciones idempotentes para volúmenes creados antes de incorporar FK/CHECK.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'nota_estado_check') THEN
+        ALTER TABLE nota ADD CONSTRAINT nota_estado_check CHECK (estado IN ('recibida', 'transcripta'));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'foto_estado_check') THEN
+        ALTER TABLE foto ADD CONSTRAINT foto_estado_check CHECK (estado IN ('pendiente', 'descargada'));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'salida_estado_check') THEN
+        ALTER TABLE salida ADD CONSTRAINT salida_estado_check
+            CHECK (estado IN ('a_publicar', 'publicada', 'invalida'));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'cola_sincronizacion_estado_check') THEN
+        ALTER TABLE cola_sincronizacion ADD CONSTRAINT cola_sincronizacion_estado_check
+            CHECK (estado IN ('pendiente', 'sincronizada'));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'orden_workflow_estado_check') THEN
+        ALTER TABLE orden_workflow ADD CONSTRAINT orden_workflow_estado_check CHECK (
+            estado IN (
+                'Borrador', 'PendienteAprobacion', 'Aprobada', 'Rechazada',
+                'Ejecutada', 'Ejecucion', 'Observada', 'Cerrada', 'Certificada'
+            )
+        );
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'dialogo_nota_id_fkey') THEN
+        ALTER TABLE dialogo ADD CONSTRAINT dialogo_nota_id_fkey
+            FOREIGN KEY (nota_id) REFERENCES nota (nota_id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'mensaje_nota_nota_id_fkey') THEN
+        ALTER TABLE mensaje_nota ADD CONSTRAINT mensaje_nota_nota_id_fkey
+            FOREIGN KEY (nota_id) REFERENCES nota (nota_id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'foto_nota_id_fkey') THEN
+        ALTER TABLE foto ADD CONSTRAINT foto_nota_id_fkey
+            FOREIGN KEY (nota_id) REFERENCES nota (nota_id) ON DELETE CASCADE;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'consumo_nota_id_fkey') THEN
+        ALTER TABLE consumo ADD CONSTRAINT consumo_nota_id_fkey
+            FOREIGN KEY (nota_id) REFERENCES nota (nota_id) ON DELETE CASCADE;
+    END IF;
+END $$;

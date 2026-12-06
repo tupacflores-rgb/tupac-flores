@@ -8,9 +8,12 @@ import logging
 import os
 import sys
 import threading
+from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Protocol
+
+import psycopg
 
 from .costos import calcular_costo_usd
 
@@ -52,12 +55,12 @@ class RegistroPasoDecision:
 
 
 class RegistroDecisiones:
-    """Acumula en memoria y persiste en PostgreSQL cada decisión para auditoría y costos."""
+    """Acumula en memoria acotada y persiste en PostgreSQL cada decisión para auditoría y costos."""
 
-    def __init__(self, base: AlmacenDecisiones | None = None):
+    def __init__(self, base: AlmacenDecisiones | None = None, max_filas: int = 2000):
         self._base = base
         self._lock = threading.Lock()
-        self.filas: list[RegistroPasoDecision] = []
+        self.filas: deque[RegistroPasoDecision] = deque(maxlen=max(10, int(max_filas)))
 
     def registrar(
         self,
@@ -96,7 +99,7 @@ class RegistroDecisiones:
             if lista is None or lista.is_set():
                 try:
                     self._base.registrar_decision(paso.a_dict())
-                except Exception as exc:
+                except (psycopg.Error, OSError, ValueError) as exc:
                     log.warning("no se pudo persistir decisión %s/%s: %s", correlation_id, tarea, exc)
         return paso
 
@@ -113,7 +116,7 @@ class RegistroDecisiones:
                     return self._base.consultar_decisiones(
                         correlation_id=correlation_id, tarea=tarea, limite=limite
                     )
-                except Exception as exc:
+                except (psycopg.Error, OSError, ValueError) as exc:
                     log.warning("error consultando registro_decision en DB: %s", exc)
         with self._lock:
             filtradas = [
@@ -130,7 +133,7 @@ class RegistroDecisiones:
             if lista is None or lista.is_set():
                 try:
                     return self._base.resumen_costos_decisiones()
-                except Exception as exc:
+                except (psycopg.Error, OSError, ValueError) as exc:
                     log.warning("error consultando resumen de costos en DB: %s", exc)
         with self._lock:
             filas = list(self.filas)
@@ -168,6 +171,37 @@ class RegistroDecisiones:
         }
 
 
+def _formatear_versiones(en_json: bool) -> str:
+    from ..versionado import resumen_versiones
+
+    versiones = resumen_versiones()
+    if en_json:
+        return json.dumps(versiones, ensure_ascii=False, indent=2)
+    lineas = ["Prompts versionados:"]
+    for p in versiones["prompts"].values():  # type: ignore[union-attr]
+        lineas.append(f"  - {p['nombre']} v{p['version']} (sha256:{p['sha256']})")
+    lineas.append("Modelos configurados:")
+    for m in versiones["modelos"].values():  # type: ignore[union-attr]
+        lineas.append(f"  - [{m['tarea']}] {m['modelo']} ({m['version']})")
+    return "\n".join(lineas)
+
+
+def _formatear_resumen_costos(datos: dict, en_json: bool) -> str:
+    if en_json:
+        return json.dumps(datos, ensure_ascii=False, indent=2)
+    lineas = [
+        f"Llamadas: {datos['llamadas']} | Tokens in/out/cached: "
+        f"{datos['tokens_in']}/{datos['tokens_out']}/{datos['tokens_cached']} | "
+        f"Costo USD: {datos['costo_usd']:.6f} | Cache hits: {datos['cache_hits']}"
+    ]
+    for g in datos.get("por_tarea_modelo", []):
+        lineas.append(
+            f"  - {g['tarea']} ({g['modelo']}): n={g['llamadas']}, "
+            f"in={g['tokens_in']}, out={g['tokens_out']}, costo=${g['costo_usd']:.6f}"
+        )
+    return "\n".join(lineas)
+
+
 def ejecutar_cli(argv: list[str] | None = None, base=None) -> str:
     parser = argparse.ArgumentParser(description="Consulta de decisiones y costos del sistema")
     parser.add_argument("--database-url", default=os.environ.get("DATABASE_URL", ""))
@@ -181,18 +215,7 @@ def ejecutar_cli(argv: list[str] | None = None, base=None) -> str:
     args = parser.parse_args(argv)
 
     if args.versiones:
-        from ..versionado import resumen_versiones
-
-        versiones = resumen_versiones()
-        if args.en_json:
-            return json.dumps(versiones, ensure_ascii=False, indent=2)
-        lineas = ["Prompts versionados:"]
-        for p in versiones["prompts"].values():  # type: ignore[union-attr]
-            lineas.append(f"  - {p['nombre']} v{p['version']} (sha256:{p['sha256']})")
-        lineas.append("Modelos configurados:")
-        for m in versiones["modelos"].values():  # type: ignore[union-attr]
-            lineas.append(f"  - [{m['tarea']}] {m['modelo']} ({m['version']})")
-        return "\n".join(lineas)
+        return _formatear_versiones(args.en_json)
 
     if base is None:
         from ..config import Config
@@ -204,21 +227,10 @@ def ejecutar_cli(argv: list[str] | None = None, base=None) -> str:
     correlation_id = args.orden or args.nota
 
     if args.resumen_costos:
-        datos: object = registro.resumen_costos()
-        if args.en_json:
-            return json.dumps(datos, ensure_ascii=False, indent=2)
-        assert isinstance(datos, dict)
-        lineas = [
-            f"Llamadas: {datos['llamadas']} | Tokens in/out/cached: "
-            f"{datos['tokens_in']}/{datos['tokens_out']}/{datos['tokens_cached']} | "
-            f"Costo USD: {datos['costo_usd']:.6f} | Cache hits: {datos['cache_hits']}"
-        ]
-        for g in datos.get("por_tarea_modelo", []):
-            lineas.append(
-                f"  - {g['tarea']} ({g['modelo']}): n={g['llamadas']}, "
-                f"in={g['tokens_in']}, out={g['tokens_out']}, costo=${g['costo_usd']:.6f}"
-            )
-        return "\n".join(lineas)
+        datos = registro.resumen_costos()
+        if not isinstance(datos, dict):
+            raise TypeError("resumen_costos debe devolver un diccionario")
+        return _formatear_resumen_costos(datos, args.en_json)
 
     filas = registro.consultar(correlation_id=correlation_id, tarea=args.tarea, limite=args.ultimas)
     if args.en_json:

@@ -1,9 +1,9 @@
-"""Cliente MQTT v5 con client_id fijo y sesión persistente de expiración corta.
+"""Cliente MQTT v5 con client_id fijo, colas acotadas separadas y sesión persistente.
 
 - Notas, respuestas y cierres llegan por QoS 1 con **acuse manual**: se acusan recién cuando el trabajo quedó
-  guardado. Si el agente cae antes, el broker vuelve a entregar el mensaje y la clave primaria evita el doble
-  proceso.
-- Los sensores llegan por QoS 0.
+  guardado o tras agotar reintentos (guardando en journal para no generar mensajes zombis).
+- Los sensores llegan por QoS 0 a una cola dedicada (`self.sensores`) para evitar head-of-line blocking
+  sobre notas críticas S1–S4.
 - Lo que se publica se valida contra el contrato antes de salir (F1).
 """
 
@@ -49,9 +49,10 @@ class Entrante:
 
 
 class ClienteMqtt:
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, *, max_entrantes: int = 1000, max_sensores: int = 2000):
         self.config = config
-        self.entrantes: queue.Queue[Entrante] = queue.Queue()
+        self.entrantes: queue.Queue[Entrante] = queue.Queue(maxsize=max(10, int(max_entrantes)))
+        self.sensores: queue.Queue[Entrante] = queue.Queue(maxsize=max(10, int(max_sensores)))
         self.conectado = threading.Event()
         self._cliente = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2,
@@ -59,6 +60,8 @@ class ClienteMqtt:
             protocol=mqtt.MQTTv5,
             manual_ack=True,
         )
+        if config.mqtt_usuario:
+            self._cliente.username_pw_set(config.mqtt_usuario, config.mqtt_password or None)
         self._cliente.on_connect = self._al_conectar
         self._cliente.on_disconnect = self._al_desconectar
         self._cliente.on_message = self._al_recibir
@@ -73,6 +76,9 @@ class ClienteMqtt:
             self.config.mqtt_host, self.config.mqtt_puerto, keepalive=30, clean_start=False, properties=props
         )
         self._cliente.loop_start()
+
+    def reconectar(self) -> None:
+        self._cliente.reconnect()
 
     def detener(self) -> None:
         self._cliente.disconnect()
@@ -91,7 +97,24 @@ class ClienteMqtt:
         log.warning("desconectado del broker: %s", reason_code)
 
     def _al_recibir(self, _cliente, _userdata, msg) -> None:
-        self.entrantes.put(Entrante(msg.topic, bytes(msg.payload), msg.mid, msg.qos))
+        item = Entrante(msg.topic, bytes(msg.payload), msg.mid, msg.qos)
+        if msg.topic.startswith("planta/sensores/"):
+            try:
+                self.sensores.put_nowait(item)
+            except queue.Full:
+                try:
+                    self.sensores.get_nowait()
+                except queue.Empty:
+                    pass
+                try:
+                    self.sensores.put_nowait(item)
+                except queue.Full:
+                    log.warning("cola de sensores llena; se descarta lectura %s", msg.topic)
+            return
+        try:
+            self.entrantes.put_nowait(item)
+        except queue.Full:
+            log.error("cola de entrada MQTT llena (%d); no se acusa mid=%s", self.entrantes.maxsize, msg.mid)
 
     # -- entrada ------------------------------------------------------------------------------------
 

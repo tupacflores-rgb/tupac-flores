@@ -1,12 +1,14 @@
 """Arranque y orquestación del agente.
 
 Workers (cada uno supervisado, ver supervisor.py):
-  latido     publica `sistema/estado` cada 30 s; independiente de todo lo demás
-  base       aplica el esquema y reintenta hasta que PostgreSQL responda
-  reloj      sigue el reloj simulado de la planta y carga la definición de equipos
-  enlace     sondea el enlace con la nube
-  entrada    consume lo que llega por MQTT, guarda y recién entonces acusa
-  recupera   importa a la base lo que quedó en el journal local mientras estaba caída
+  latido        publica `sistema/estado` cada 30 s; independiente de todo lo demás
+  observabilidad expone `/salud`, `/listo`, `/metrics` (Prometheus) y `/trazas/<id>` en red interna
+  base          aplica el esquema y reintenta hasta que PostgreSQL responda
+  reloj         sigue el reloj simulado de la planta y carga la definición de equipos
+  enlace        sondea el enlace con la nube
+  entrada       consume mensajes QoS 1 por MQTT, guarda y recién entonces acusa
+  sensores      consume telemetría QoS 0 (`planta/sensores/#`) sin bloquear notas críticas
+  recupera      importa a la base lo que quedó en el journal local y purga retención
 """
 
 from __future__ import annotations
@@ -19,7 +21,9 @@ import threading
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from pathlib import Path
 
+import httpx
 import psycopg
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
@@ -27,6 +31,9 @@ from planta_contrato import EventoSistema, NotaCierre, NotaRecorrida, RespuestaO
 from pydantic import ValidationError
 
 from .config import Config
+from .conocimiento.corpus import cargar as cargar_corpus
+from .conocimiento.hibrido import ClienteEmb, RecuperadorHibrido
+from .conocimiento.recuperador import Recuperador
 from .control import (
     Presupuesto,
     RegistroConsumo,
@@ -36,6 +43,7 @@ from .control import (
     configurar_logging,
     contexto_traza,
 )
+from .control.observabilidad import ServidorObservabilidad
 from .deteccion.eventos import construir as construir_eventos
 from .deteccion.sensores import DetectorSostenido
 from .dominio.catalogo import Catalogo
@@ -59,8 +67,15 @@ from .router import RouterModelos
 from .sincronizacion import Sincronizacion
 from .supervisor import Supervisor
 from .voz.dialogo import Dialogo, Estado, ts_de
-from .workflow.decisiones import Decision, DecisionInspector, DecisionPlanificador, DecisionSupervisor
+from .workflow.decisiones import (
+    Decision,
+    DecisionInspector,
+    DecisionPlanificador,
+    DecisionSupervisor,
+    verificar_firma_decision,
+)
 from .workflow.grafo import WorkflowState, grafo_con_postgres
+from .workflow.modelos import RecuperadorProtocol
 from .workflow.topicos import (
     TOPICO_DECISION_INSPECTOR,
     TOPICO_DECISION_PLANIFICADOR,
@@ -112,6 +127,13 @@ class Agente:
         self._workflow_reinicio = threading.Event()
         self._workflow_lock = threading.RLock()
         self._workflow_jobs: queue.Queue[tuple[EventoSistema, tuple[str, ...]]] = queue.Queue()
+        self._recuperador: RecuperadorProtocol | None = None
+        self._router: RouterModelos | None = None
+        self._intentos_mqtt: dict[tuple[str, int], int] = {}
+        self._timers_lock = threading.Lock()
+        self._timers_reencolado: set[threading.Timer] = set()
+        self._servidor_obs: ServidorObservabilidad | None = None
+
         self.estado = EstadoCompartido()
         self.reloj = RelojPlanta()
         self.mqtt = ClienteMqtt(config)
@@ -172,7 +194,11 @@ class Agente:
             respaldo=self.respaldo,
         )
         self.pipeline.posterior = self._nota_procesada
-        self.sync = Sincronizacion(self.estado, base=self.base)
+        self.sync = Sincronizacion(
+            self.estado,
+            base=self.base,
+            procesador=self._procesar_pendiente_sync,
+        )
         self.dialogo.al_confirmar = self.al_confirmar_parte
 
         # Ganchos de entrada (se reemplazan en los tests).
@@ -197,7 +223,15 @@ class Agente:
 
     def _nota_procesada(self, nota: NotaRecorrida, texto: str, deteccion) -> None:
         """Una nota procesada con el enlace caído (alerta, borrador o parte) queda sin sincronizar."""
-        self.sync.registrar(nota.id)
+        self.sync.registrar(
+            nota.id,
+            tipo="nota",
+            payload={
+                "nota_id": nota.id,
+                "texto_len": len(texto),
+                "alerta": deteccion.codigo if deteccion is not None else None,
+            },
+        )
         self.dialogo.encolar_nota(nota, texto, deteccion)
 
     def al_confirmar_parte(self, est: Estado) -> None:
@@ -219,9 +253,17 @@ class Agente:
                     dict.fromkeys(fila.foto for fila in est.filas if fila.tag == evento.equipo and fila.foto)
                 )
                 self._encolar_workflow(evento, fotos)
-        self.sync.registrar(est.nota_id)
+        self.sync.registrar(
+            est.nota_id,
+            tipo="parte",
+            payload={
+                "nota_id": est.nota_id,
+                "filas": len(est.filas),
+                "eventos": [e.id for e in eventos],
+            },
+        )
 
-    # -- estado de arranque -------------------------------------------------------------------------
+    # -- estado de arranque y observabilidad --------------------------------------------------------
 
     def listo(self) -> bool:
         return (
@@ -231,13 +273,151 @@ class Agente:
             and all(c() for c in self.componentes_listos)
         )
 
+    def salud_snapshot(self) -> dict[str, object]:
+        self.metricas.fijar("enlace_ok", 1.0 if self.estado.enlace_ok else 0.0)
+        self.metricas.fijar("pendientes_sincronizar", float(self.estado.pendientes))
+        self.metricas.fijar("listo", 1.0 if self.listo() else 0.0)
+        return {
+            "ok": not self.sup.parar.is_set(),
+            "listo": self.listo(),
+            "enlace_ok": self.estado.enlace_ok,
+            "pendientes_sincronizar": self.estado.pendientes,
+            "base_lista": self.base.lista.is_set(),
+            "mqtt_conectado": self.mqtt.conectado.is_set(),
+        }
+
+    # -- imágenes y sincronización diferida ---------------------------------------------------------
+
+    def _obtener_imagen(self, url: str) -> bytes:
+        local = self.fotos.leer_bytes(url)
+        if local is not None:
+            return local
+        return self.api.descargar(url)
+
+    def _sincronizar_vision_nube(self, payload: dict, clave: str) -> bool:
+        nube_configurada = bool(self.config.google_api_key or self.config.nvidia_vision_url)
+        if not nube_configurada:
+            return True
+        if self._router is None or not self._router.tiene_nube:
+            return False
+        url = str(payload.get("url") or "")
+        if not url:
+            return True
+        try:
+            imagen = self._obtener_imagen(url)
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            log.warning("sync visión %s no pudo leer imagen %s: %s", clave, url, exc)
+            return False
+        cid = str(payload.get("correlation_id") or clave)
+        hallazgo = self._router.analizar_imagen(imagen, url=url, correlation_id=cid)
+        if hallazgo.estado == "completa":
+            return True
+        return hallazgo.error not in {"sin_enlace", "circuit_breaker_abierto"}
+
+    def _sincronizar_analisis_nube(self, payload: dict, clave: str) -> bool:
+        if not self.config.google_api_key:
+            self.decisiones.registrar(
+                clave,
+                "sincronizacion",
+                "local_codigo",
+                "determinista",
+                resultado={"tipo": "analisis_nube", "estado": "sin_api_key"},
+            )
+            return True
+        if self._router is None:
+            return False
+        equipo = str(payload.get("equipo") or "")
+        evento = payload.get("evento")
+        if not isinstance(evento, dict):
+            evento = {"id": payload.get("evento_id", clave), "equipo": equipo, "resumen": ""}
+        texto_ctx = str(payload.get("texto_contexto") or evento.get("resumen") or "")
+        evidencia: list[dict[str, object]] = []
+        if self._recuperador is not None and texto_ctx:
+            res = self._recuperador.buscar(texto_ctx, k=5, equipo=equipo or None)
+            evidencia = [
+                {
+                    "cita": r.cita,
+                    "titulo": r.fragmento.titulo,
+                    "texto": r.fragmento.texto[:1200],
+                    "puntaje": r.puntaje,
+                }
+                for r in res
+            ]
+        if not evidencia:
+            return True
+        cid = str(payload.get("correlation_id") or clave)
+        self._router.analizar_escalado(
+            evento,
+            evidencia,
+            texto_contexto=texto_ctx,
+            equipo=equipo,
+            historial=[],
+            fallback_fn=lambda: ({"causas": [], "tareas_sugeridas": ["I-VIB"], "citas": []}, evidencia),
+            correlation_id=cid,
+        )
+        if self._router.ultimo_origen == "fallback_local" and (
+            not self.estado.enlace_ok or self._router.breaker.estado() == "abierto"
+        ):
+            return False
+        return True
+
+    def _procesar_pendiente_sync(self, item: dict) -> bool:
+        tipo = str(item.get("tipo") or "nota")
+        clave = str(item.get("clave") or "?")
+        payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+        if tipo == "vision_nube":
+            ok = self._sincronizar_vision_nube(payload, clave)
+        elif tipo == "analisis_nube":
+            ok = self._sincronizar_analisis_nube(payload, clave)
+        else:
+            self.salida.recuperar()
+            self.decisiones.registrar(
+                clave,
+                "sincronizacion",
+                "nube" if self.estado.enlace_ok else "local_codigo",
+                "cola_fifo",
+                resultado={"tipo": tipo, "payload": payload},
+            )
+            ok = True
+        if ok:
+            self.metricas.incrementar("sync_items_procesados")
+        return ok
+
     # -- workers ------------------------------------------------------------------------------------
 
     def _worker_base(self, parar: threading.Event) -> None:
         self.base.iniciar(parar)
         if self.base.lista.is_set():
+            self.recuperar_journal_notas()
             self.sync.recuperar_pendientes()
         parar.wait()
+
+    def _construir_recuperador(self) -> tuple[RecuperadorProtocol, ClienteEmb | None]:
+        directorio_corpus = Path(__file__).resolve().parent / "datos" / "documentos"
+        lexico = Recuperador(cargar_corpus(directorio_corpus))
+        if not self.config.emb_url:
+            return lexico, None
+        cliente_emb = ClienteEmb(self.config.emb_url)
+        return RecuperadorHibrido(lexico, cliente_emb), cliente_emb
+
+    def _loop_workflow(self, parar: threading.Event) -> None:
+        while not parar.is_set() or not self._workflow_jobs.empty():
+            if self._workflow_reinicio.is_set():
+                raise RuntimeError("Se recreará el checkpointer tras perder la conexión a PostgreSQL")
+            try:
+                evento, fotos = self._workflow_jobs.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                self._iniciar_workflow(evento, fotos)
+            except psycopg.OperationalError:
+                self._workflow_reinicio.set()
+                self._workflow_jobs.put((evento, fotos))
+                raise
+            except Exception:
+                log.exception("falló el workflow del evento %s", evento.id)
+            finally:
+                self._workflow_jobs.task_done()
 
     def _worker_workflow(self, parar: threading.Event) -> None:
         while not parar.is_set() and not self.base.lista.wait(0.5):
@@ -246,6 +426,7 @@ class Agente:
             return
 
         self._workflow_reinicio.clear()
+        recuperador, cliente_emb = self._construir_recuperador()
         cliente_vision = (
             ClienteVision(self.config.nvidia_vision_url) if self.config.nvidia_vision_url else None
         )
@@ -263,6 +444,8 @@ class Agente:
             sincronizacion=self.sync,
             metricas=self.metricas,
         )
+        self._recuperador = recuperador
+        self._router = router
         try:
             with grafo_con_postgres(
                 self.config.database_url,
@@ -270,46 +453,31 @@ class Agente:
                 cliente_asr=self.asr,
                 descargar_audio=self.api.descargar,
                 cliente_vision=cliente_vision,
-                descargar_imagen=self.api.descargar,
+                descargar_imagen=self._obtener_imagen,
                 asignar_numero_habilita=self.base.asignar_numero_habilita,
                 buscar_orden_abierta=self.base.orden_abierta_igual,
                 registrar_estado_orden=self.base.registrar_estado_orden,
+                recuperador=recuperador,
                 obtener_historial_ordenes=self.api.historial_ordenes,
                 router=router,
                 registro_decisiones=self.decisiones,
+                ahora_fn=self.reloj.ahora,
             ) as grafo:
                 with self._workflow_lock:
                     self._workflow = grafo
                     self._workflow_listo.set()
                 try:
-                    while not parar.is_set() or not self._workflow_jobs.empty():
-                        if self._workflow_reinicio.is_set():
-                            raise RuntimeError(
-                                "Se recreará el checkpointer tras perder la conexión a PostgreSQL"
-                            )
-                        try:
-                            evento, fotos = self._workflow_jobs.get(timeout=0.5)
-                        except queue.Empty:
-                            continue
-                        try:
-                            self._iniciar_workflow(evento, fotos)
-                        except psycopg.OperationalError:
-                            self._workflow_reinicio.set()
-                            self._workflow_jobs.put((evento, fotos))
-                            raise
-                        except Exception:
-                            log.exception("falló el workflow del evento %s", evento.id)
-                        finally:
-                            self._workflow_jobs.task_done()
+                    self._loop_workflow(parar)
                 finally:
                     with self._workflow_lock:
                         self._workflow = None
                         self._workflow_listo.clear()
         finally:
-            if cliente_vision is not None:
-                cliente_vision.close()
-            if cliente_gemini is not None:
-                cliente_gemini.close()
+            self._recuperador = None
+            self._router = None
+            for cliente in (cliente_emb, cliente_vision, cliente_gemini):
+                if cliente is not None:
+                    cliente.close()
 
     def _worker_reloj(self, parar: threading.Event) -> None:
         while not parar.is_set():
@@ -342,24 +510,77 @@ class Agente:
             self.estado.enlace_ok = ok
             parar.wait(espera_s)
 
+    def _reencolar_diferido(self, entrante: Entrante, demora_s: float, parar: threading.Event) -> None:
+        if parar.is_set():
+            return
+
+        def _poner() -> None:
+            with self._timers_lock:
+                self._timers_reencolado.discard(timer)
+            if not parar.is_set():
+                try:
+                    self.mqtt.entrantes.put_nowait(entrante)
+                except queue.Full:
+                    log.error("cola de entrada llena al reencolar %s", entrante.topico)
+
+        timer = threading.Timer(demora_s, _poner)
+        timer.daemon = True
+        with self._timers_lock:
+            self._timers_reencolado.add(timer)
+        timer.start()
+
     def _worker_entrada(self, parar: threading.Event) -> None:
         while not parar.is_set():
             try:
                 e = self.mqtt.entrantes.get(timeout=0.5)
             except queue.Empty:
                 continue
+            clave_msg = (e.topico, e.mid)
             try:
                 self._procesar_entrante(e)
             except WorkflowAunNoListo:
-                log.debug("workflow aún no listo para %s; se reintentará sin acuse", e.topico)
-                if not parar.wait(0.25):
-                    self.mqtt.entrantes.put(e)
+                log.debug("workflow aún no listo para %s; reintento diferido sin acuse", e.topico)
+                self._reencolar_diferido(e, 0.25, parar)
                 continue
-            except Exception:
-                # Sin acuse: el broker vuelve a entregar el mensaje cuando se reconecte la sesión.
-                log.exception("falló el procesamiento de %s; no se acusa", e.topico)
+            except Exception as exc:
+                intentos = self._intentos_mqtt.get(clave_msg, 0) + 1
+                self._intentos_mqtt[clave_msg] = intentos
+                if intentos < max(1, self.config.max_reintentos_mqtt):
+                    log.exception("falló %s (intento %d); se reintentará", e.topico, intentos)
+                    self._reencolar_diferido(e, 0.5, parar)
+                    continue
+                log.error(
+                    "mensaje %s (mid=%s) descartado tras %d intentos (%s); va a journal y se acusa",
+                    e.topico,
+                    e.mid,
+                    intentos,
+                    exc,
+                )
+                self._intentos_mqtt.pop(clave_msg, None)
+                self.metricas.incrementar("mqtt_mensajes_fallidos")
+                try:
+                    self.journal.agregar(
+                        "mqtt_error",
+                        {"topico": e.topico, "mid": e.mid, "error": str(exc)},
+                    )
+                except OSError as j_exc:
+                    log.warning("no se pudo registrar mensaje fallido en journal: %s", j_exc)
+                self.mqtt.acusar(e)
                 continue
+            self._intentos_mqtt.pop(clave_msg, None)
             self.mqtt.acusar(e)
+
+    def _worker_sensores(self, parar: threading.Event) -> None:
+        cola = getattr(self.mqtt, "sensores", None)
+        if cola is None:
+            parar.wait()
+            return
+        while not parar.is_set():
+            try:
+                e = cola.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            self._procesar_sensor(e)
 
     def _worker_recuperacion(self, parar: threading.Event) -> None:
         ultima_purga = 0.0
@@ -368,8 +589,9 @@ class Agente:
                 ultima_purga = time.monotonic()
                 try:
                     borradas = self.base.purgar()
-                    if any(borradas.values()):
-                        log.info("retención: filas borradas %s", borradas)
+                    borradas_disco = self.fotos.purgar_disco()
+                    if any(borradas.values()) or borradas_disco:
+                        log.info("retención: filas=%s, fotos_disco=%d", borradas, borradas_disco)
                 except Exception:
                     log.exception("falló la purga de retención")
             if self.base.lista.is_set():
@@ -380,11 +602,26 @@ class Agente:
                         log.exception("falló la recuperación del journal")
             parar.wait(5.0)
 
+    def _worker_observabilidad(self, parar: threading.Event) -> None:
+        try:
+            self._servidor_obs = ServidorObservabilidad(
+                self.metricas,
+                self.trazador,
+                salud_fn=self.salud_snapshot,
+                listo_fn=self.listo,
+                puerto=self.config.http_puerto,
+            )
+            log.info("servidor de observabilidad escuchando en :%d", self._servidor_obs.puerto)
+            self._servidor_obs.correr(parar)
+        except OSError as exc:
+            log.warning("no se pudo iniciar servidor HTTP de observabilidad: %s", exc)
+            parar.wait()
+
     # -- entrada ------------------------------------------------------------------------------------
 
     def _procesar_entrante(self, e: Entrante) -> None:
         if e.topico.startswith("planta/sensores/"):
-            self._procesar_sensor(e)  # anomalía sostenida -> Escalado; nunca una alerta de seguridad
+            self._procesar_sensor(e)
             return
         try:
             datos = json.loads(e.payload)
@@ -519,9 +756,36 @@ class Agente:
         except ValidationError as error:
             log.error("decisión inválida para %s: %s", nodo_esperado, error.errors(include_url=False))
             return
+        if not verificar_firma_decision(decision, self.config.hitl_hmac_secret):
+            log.warning(
+                "decisión HITL rechazada por firma/aprobador inválido en %s para %s",
+                nodo_esperado,
+                decision.orden_id,
+            )
+            self.metricas.incrementar("hitl_firmas_invalidas")
+            self.decisiones.registrar(
+                decision.orden_id,
+                "hitl_rechazada",
+                "local_codigo",
+                "hmac",
+                resultado={"nodo": nodo_esperado, "aprobador": decision.aprobador},
+            )
+            return
+        self.decisiones.registrar(
+            decision.orden_id,
+            "hitl",
+            "local_codigo",
+            "operador_humano",
+            resultado={
+                "nodo": nodo_esperado,
+                "decision": decision.decision,
+                "aprobador": decision.aprobador or "anonimo",
+                "firmada": bool(self.config.hitl_hmac_secret),
+            },
+        )
         self._reanudar_workflow(
             decision.orden_id,
-            {"decision": decision.decision},
+            {"decision": decision.decision, "aprobador": decision.aprobador},
             nodo_esperado,
         )
 
@@ -582,11 +846,12 @@ class Agente:
             log.exception("falló el procesamiento de una lectura de sensor")
 
     def es_vieja(self, ts: datetime) -> bool:
-        """Resto de un escenario anterior: más de `nota_vieja_horas` simuladas del reloj de la planta."""
-        try:
-            self.reloj.fijar(datetime.fromisoformat(self.api.estado()["ts"]))
-        except Exception:
-            log.warning("no se pudo consultar el reloj de la planta; se usa el último conocido")
+        """Resto de un escenario anterior: usa el reloj cacheado (consulta HTTP solo si es desconocido)."""
+        if not self.reloj.conocido():
+            try:
+                self.reloj.fijar(datetime.fromisoformat(self.api.estado()["ts"]))
+            except (httpx.HTTPError, OSError, ValueError, KeyError):
+                log.warning("no se pudo consultar el reloj de la planta; se omite descarte por edad")
         if not self.reloj.conocido():
             return False
         return abs(self.reloj.ahora() - ts) > timedelta(hours=self.config.nota_vieja_horas)
@@ -619,7 +884,7 @@ class Agente:
         """Guarda la nota. Con la base caída queda en el journal local con fsync (y cuenta como guardada)."""
         try:
             return self.base.registrar_nota(nota.id, nota.ts, nota.recorrida_id, nota.audio_url, nota.fotos)
-        except Exception as e:
+        except (psycopg.Error, OSError, ValueError) as e:
             log.warning("base caída al guardar %s (%s); queda en el journal", nota.id, e)
             self.journal.agregar("nota", json.loads(nota.model_dump_json()))
             return True
@@ -632,7 +897,7 @@ class Agente:
             return
         try:
             nueva = self.base.registrar_respuesta(resp.id, resp.mensaje_id, resp.ts, resp.texto)
-        except Exception as e:
+        except (psycopg.Error, OSError, ValueError) as e:
             log.warning("base caída al guardar la respuesta %s (%s); queda en el journal", resp.id, e)
             self.journal.agregar("respuesta", json.loads(resp.model_dump_json()))
             nueva = True
@@ -650,7 +915,7 @@ class Agente:
                 else:
                     x = RespuestaOperador.model_validate(r["datos"])
                     self.base.registrar_respuesta(x.id, x.mensaje_id, x.ts, x.texto)
-            except Exception:
+            except (psycopg.Error, OSError, ValueError):
                 for pendiente in extraidos[i:]:  # la base sigue caída: se reintenta más tarde
                     self.journal.agregar(pendiente["tipo"], pendiente["datos"])
                 return
@@ -659,16 +924,26 @@ class Agente:
 
     # -- ciclo de vida ------------------------------------------------------------------------------
 
+    def _advertir_seguridad_config(self) -> None:
+        if "sistema:sistema@" in self.config.database_url:  # pragma: allowlist secret
+            log.warning("seguridad: DATABASE_URL usa contraseña por defecto de desarrollo")
+        if not self.config.hitl_hmac_secret:
+            log.warning("seguridad: HITL_HMAC_SECRET vacío; decisiones HITL MQTT sin verificación HMAC")
+
     def correr(self) -> None:
+        self._advertir_seguridad_config()
         self.recuperadores += [self.recuperar_journal_notas, self.salida.recuperar]
         self.mqtt.arrancar()
         # El latido va primero y en su propio hilo: nada de lo demás puede demorarlo.
         self.sup.lanzar("latido", self.latido.correr)
+        if self.config.http_puerto > 0:
+            self.sup.lanzar("observabilidad", self._worker_observabilidad)
         self.sup.lanzar("base", self._worker_base)
         self.sup.lanzar("workflow", self._worker_workflow)
         self.sup.lanzar("reloj", self._worker_reloj)
         self.sup.lanzar("enlace", self._worker_enlace)
         self.sup.lanzar("entrada", self._worker_entrada)
+        self.sup.lanzar("sensores", self._worker_sensores)
         for i in (1, 2):  # dos plazas de seguridad en el ASR: una nota insegura no espera a otra en curso
             self.sup.lanzar(f"pipeline-seguridad-{i}", self.pipeline.correr_seguridad)
         self.sup.lanzar("fotos", self.fotos.correr)
@@ -677,8 +952,13 @@ class Agente:
         self.sup.lanzar("sincronizacion", self.sync.correr)
         self.sup.lanzar("recuperacion", self._worker_recuperacion)
         self.sup.parar.wait()
+        with self._timers_lock:
+            for timer in list(self._timers_reencolado):
+                timer.cancel()
+            self._timers_reencolado.clear()
         self.sup.detener()
         self.mqtt.detener()
+        self.base.cerrar()
 
 
 def main() -> None:
