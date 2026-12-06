@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, cast
 
 from planta_contrato import OrdenSistema
 
@@ -68,7 +68,7 @@ class ResultadoValidacionCierre:
     motivos: list[str] = field(default_factory=list)
 
 
-def _a_decimal(valor: float | int | Decimal | str, nombre: str) -> Decimal:
+def _a_decimal(valor: object, nombre: str) -> Decimal:
     if isinstance(valor, bool):
         raise ValueError(f"{nombre} no puede ser booleano")
     try:
@@ -381,17 +381,17 @@ def validar_cierre_contratista(
     )
 
 
-def validar_cierre_desde_dict(caso: Mapping[str, object]) -> ResultadoValidacionCierre:
+def validar_cierre_desde_dict(caso: Mapping[str, Any]) -> ResultadoValidacionCierre:
     """Adapta un registro JSON (p. ej. de `cierres_ejemplo.json`) a `validar_cierre_contratista`."""
     return validar_cierre_contratista(
         orden_id=str(caso["orden_id"]),
         fecha_inicio=str(caso["fecha_inicio"]),
         equipo=str(caso["equipo"]),
-        tareas=list(caso["tareas"]),  # type: ignore[arg-type]
-        repuestos_orden=list(caso.get("repuestos_orden", [])),  # type: ignore[arg-type]
+        tareas=list(cast(Sequence[str], caso["tareas"])),
+        repuestos_orden=list(cast(Sequence[Mapping[str, object]], caso.get("repuestos_orden", []))),
         lista_aplicada=str(caso["lista_aplicada"]) if caso.get("lista_aplicada") is not None else None,
-        horas_registro_ingreso=caso.get("horas_registro_ingreso", 0),  # type: ignore[arg-type]
-        horas_declaradas=caso.get("horas_declaradas", 0),  # type: ignore[arg-type]
-        repuestos_declarados=list(caso.get("repuestos_declarados", [])),  # type: ignore[arg-type]
-        monto_declarado_usd=caso.get("monto_declarado_usd", 0),  # type: ignore[arg-type]
+        horas_registro_ingreso=caso.get("horas_registro_ingreso", 0),
+        horas_declaradas=caso.get("horas_declaradas", 0),
+        repuestos_declarados=list(cast(Sequence[Mapping[str, object]], caso.get("repuestos_declarados", []))),
+        monto_declarado_usd=caso.get("monto_declarado_usd", 0),
     )

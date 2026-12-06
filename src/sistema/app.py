@@ -22,9 +22,11 @@ import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any, cast
 
 import httpx
 import psycopg
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 from planta_contrato import EventoSistema, NotaCierre, NotaRecorrida, RespuestaOperador, TipoEvento, Topicos
@@ -170,7 +172,11 @@ class Agente:
 
         self.tendencia = Tendencia(self.api.historian, lambda: self.catalogo)
         self.rango = RangoHistorico(
-            lambda tag, variable: [m.get("valor") for m in self.api.historian(tag, variable)]
+            lambda tag, variable: [
+                float(v)
+                for m in self.api.historian(tag, variable)
+                if isinstance((v := m.get("valor")), (int, float))
+            ]
         )
         self.respaldo = (
             RespaldoLLM(
@@ -205,7 +211,7 @@ class Agente:
         self.al_recibir_nota: Callable[[NotaRecorrida], None] = self.pipeline.encolar
         self.al_recibir_respuesta: Callable[[RespuestaOperador], None] = self.dialogo.encolar_respuesta
         self.componentes_listos: list[Callable[[], bool]] = [self.asr.listo]
-        self.recuperadores: list[Callable[[], None]] = []
+        self.recuperadores: list[Callable[[], object]] = []
 
         self.latido = Latido(
             config,
@@ -237,6 +243,8 @@ class Agente:
     def al_confirmar_parte(self, est: Estado) -> None:
         """El operador confirmó el parte: recién ahora hay eventos (uno por equipo)."""
         cat = self.catalogo
+        if cat is None:
+            return
         eventos = construir_eventos(
             est.nota_id,
             ts_de(est),
@@ -364,7 +372,8 @@ class Agente:
     def _procesar_pendiente_sync(self, item: dict) -> bool:
         tipo = str(item.get("tipo") or "nota")
         clave = str(item.get("clave") or "?")
-        payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+        raw_payload = item.get("payload")
+        payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else {}
         if tipo == "vision_nube":
             ok = self._sincronizar_vision_nube(payload, clave)
         elif tipo == "analisis_nube":
@@ -681,7 +690,7 @@ class Agente:
         if evento.tipo != TipoEvento.escalado:
             return
         orden_id = f"OT-{evento.id}"
-        config = {"configurable": {"thread_id": orden_id}}
+        config: RunnableConfig = {"configurable": {"thread_id": orden_id}}
         reserva_disponible = self._reserva_disponible(evento.equipo)
         grafo = self._esperar_workflow()
         with contexto_traza(orden_id), self.trazador.span(orden_id, "workflow.iniciar", equipo=evento.equipo):
@@ -691,12 +700,15 @@ class Agente:
                     log.info("workflow %s ya iniciado; se ignora el Escalado duplicado", orden_id)
                     return
                 grafo.invoke(
-                    {
-                        "evento": evento.model_dump(mode="json"),
-                        "correlation_id": orden_id,
-                        "reserva_disponible": reserva_disponible,
-                        "fotos": [{"url": url} for url in fotos],
-                    },
+                    cast(
+                        WorkflowState,
+                        {
+                            "evento": evento.model_dump(mode="json"),
+                            "correlation_id": orden_id,
+                            "reserva_disponible": reserva_disponible,
+                            "fotos": [{"url": url} for url in fotos],
+                        },
+                    ),
                     config=config,
                 )
             self.metricas.incrementar("workflows_iniciados")
@@ -712,7 +724,7 @@ class Agente:
         respuesta: dict[str, object],
         nodo_esperado: str | tuple[str, ...],
     ) -> None:
-        config = {"configurable": {"thread_id": orden_id}}
+        config: RunnableConfig = {"configurable": {"thread_id": orden_id}}
         grafo = self._esperar_workflow()
         try:
             with self._workflow_lock:
@@ -808,6 +820,8 @@ class Agente:
 
     def _precalentar_rango(self) -> None:
         """Trae el rango histórico (45 días) de lo que se dicta en campo, sin frenar el arranque."""
+        if self.definicion is None:
+            return
         pares = [
             (e["tag"], "presion_descarga" if e["tipo"] == "bomba" else "presion_diferencial")
             for e in self.definicion["equipos"]

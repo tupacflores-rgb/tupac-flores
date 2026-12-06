@@ -522,9 +522,12 @@ class RouterModelos:
         tareas_sensibles: frozenset[str],
         tareas_base_sintoma: set[str] | None,
     ) -> dict[str, object] | None:
-        tareas = [str(t) for t in datos.get("tareas_sugeridas", []) if isinstance(t, str)]
-        citas = [str(c) for c in datos.get("citas", []) if isinstance(c, str)]
-        causas = [c for c in datos.get("causas", []) if isinstance(c, dict)]
+        raw_tareas = datos.get("tareas_sugeridas")
+        raw_citas = datos.get("citas")
+        raw_causas = datos.get("causas")
+        tareas = [t for t in raw_tareas if isinstance(t, str)] if isinstance(raw_tareas, list) else []
+        citas = [c for c in raw_citas if isinstance(c, str)] if isinstance(raw_citas, list) else []
+        causas = [c for c in raw_causas if isinstance(c, dict)] if isinstance(raw_causas, list) else []
         citas_ok = bool(citas) and all(c in citas_disponibles for c in citas)
         tareas_ok = bool(tareas) and (codigos_validos is None or all(t in codigos_validos for t in tareas))
         if not (citas_ok and tareas_ok):
@@ -660,7 +663,7 @@ class RouterModelos:
             if item.get("id"):
                 citas_disponibles.add(f"historial {item['id']}")
 
-        tools_ctx = [
+        tools_ctx: list[dict[str, object]] = [
             {
                 "name": "buscar_manuales",
                 "args": {

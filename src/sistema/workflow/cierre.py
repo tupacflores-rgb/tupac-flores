@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from typing import Literal
 
 from planta_contrato import NotaCierre, OrdenSistema
 
@@ -141,7 +142,9 @@ def _diferencias_cierre(orden: OrdenSistema, cierre: CierreValidado) -> list[Dif
             continue
         reportada = cantidades_reportadas[codigo]
         if aprobada != reportada:
-            tipo = "repuesto_faltante" if aprobada > reportada else "repuesto_no_aprobado"
+            tipo: Literal["repuesto_faltante", "repuesto_no_aprobado"] = (
+                "repuesto_faltante" if aprobada > reportada else "repuesto_no_aprobado"
+            )
             diferencias.append(
                 DiferenciaCierre(
                     tipo=tipo, codigo=codigo, cantidad_aprobada=aprobada, cantidad_reportada=reportada

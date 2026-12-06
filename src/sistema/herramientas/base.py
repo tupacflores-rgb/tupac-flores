@@ -51,7 +51,7 @@ class Herramienta:
     reintentos: ClassVar[int] = 2
     espera_s: ClassVar[float] = 0.2
 
-    def ejecutar(self, entrada: Entrada) -> Any:  # pragma: no cover - lo implementa cada tool
+    def ejecutar(self, entrada: Any) -> Any:  # pragma: no cover - lo implementa cada tool
         raise NotImplementedError
 
     def __call__(self, **kwargs: Any) -> ResultadoTool:

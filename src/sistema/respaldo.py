@@ -93,8 +93,8 @@ def esquema_para(cat: Catalogo):
     fila = create_model(
         "FilaCatalogo",
         __base__=FilaParte,
-        tag=(Literal[tags], ...),  # type: ignore[valid-type]
-        variable=(Literal[variables], ...),  # type: ignore[valid-type]
+        tag=(Literal[tags], ...),  # type: ignore[valid-type,arg-type]
+        variable=(Literal[variables], ...),  # type: ignore[valid-type,arg-type]
     )
     return create_model(
         "ParteCatalogo",

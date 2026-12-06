@@ -11,6 +11,7 @@ import logging
 import os
 import threading
 from pathlib import Path
+from typing import Any
 
 log = logging.getLogger("sistema.journal")
 
@@ -51,7 +52,8 @@ class Journal:
         with self._lock:
             if not self.ruta.exists():
                 return []
-            extraidos, restantes = [], []
+            extraidos: list[dict[str, Any]] = []
+            restantes: list[dict[str, Any]] = []
             for linea in self.ruta.read_text(encoding="utf-8").splitlines():
                 try:
                     r = json.loads(linea)

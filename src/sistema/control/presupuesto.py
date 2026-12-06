@@ -25,6 +25,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
+from typing import Literal
 
 log = logging.getLogger("sistema.control")
 
@@ -146,7 +147,7 @@ class SesionNota:
     def __enter__(self) -> SesionNota:
         return self
 
-    def __exit__(self, tipo, valor, tb) -> bool:
+    def __exit__(self, tipo, valor, tb) -> Literal[False]:
         if isinstance(valor, CorteDePresupuesto):
             self.consumo.corte = valor.motivo.value
             log.error("nota %s cortada (%s): %s", self.consumo.nota_id, self.consumo.carril, valor)

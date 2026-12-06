@@ -261,7 +261,9 @@ def _hay_dano_estructural_grave(state: WorkflowState) -> bool:
     evento = state.get("evento")
     if isinstance(evento, BaseModel):
         evento = evento.model_dump(mode="python")
-    if isinstance(evento, dict) and isinstance(evento.get("resumen"), str) and evento["resumen"]:
-        textos.append(_normalizar(evento["resumen"]))
+    if isinstance(evento, dict):
+        resumen = evento.get("resumen")
+        if isinstance(resumen, str) and resumen:
+            textos.append(_normalizar(resumen))
 
     return any(marcador in texto for texto in textos for marcador in _MARCADORES_DANO_ESTRUCTURAL)

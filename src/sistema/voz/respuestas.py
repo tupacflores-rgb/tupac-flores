@@ -162,6 +162,8 @@ def _cerca(a: float, b: float) -> bool:
 
 
 def _aplicar_valor_o_agregar(filas: list[Fila], c: Cambio) -> None:
+    if not c.variable:
+        return
     fila = next((f for f in filas if f.tag == c.tag and f.variable == c.variable), None)
     if fila is None:
         fila = Fila(c.tag, c.variable)

@@ -111,7 +111,15 @@ class DiferenciaCierre(BaseModel):
 
 
 class RecuperadorProtocol(Protocol):
-    def buscar(self, pregunta: str, k: int = 5, *, incluir_vencidos: bool = False, **filtros) -> list: ...
+    def buscar(
+        self,
+        pregunta: str,
+        k: int = 5,
+        *,
+        incluir_vencidos: bool = False,
+        equipo: str | None = None,
+        documento: str | None = None,
+    ) -> list: ...
 
 
 class SalidaWorkflow(Protocol):

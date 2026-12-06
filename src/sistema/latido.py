@@ -25,7 +25,7 @@ class Latido:
     def __init__(
         self,
         config: Config,
-        publicar: Callable[[EstadoSistema], None],
+        publicar: Callable[[EstadoSistema], object],
         estado: EstadoCompartido,
         reloj: RelojPlanta,
         listo: Callable[[], bool],

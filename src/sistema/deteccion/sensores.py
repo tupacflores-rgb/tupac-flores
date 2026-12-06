@@ -105,6 +105,8 @@ class DetectorSostenido:
     def procesar(self, lectura: dict) -> EventoSistema | None:
         """Una lectura de `planta/sensores/{TAG}/{variable}`. Devuelve el evento si abrió una anomalía."""
         tag, variable = lectura.get("tag"), lectura.get("variable")
+        if not isinstance(tag, str) or not isinstance(variable, str):
+            return None
         clave = (tag, variable)
         if clave not in self._limites:
             return None
@@ -113,46 +115,64 @@ class DetectorSostenido:
         if lectura.get("calidad") != "buena" or valor is None:
             self._reiniciar(st)
             return None
-        if self._estado_equipo(tag) in EQUIPOS_IGNORADOS:
+        if (self._estado_equipo(tag) or "") in EQUIPOS_IGNORADOS:
             self._reiniciar(st)  # reserva: su presión baja es lo normal
             return None
         ts = datetime.fromisoformat(str(lectura["ts"]))
         baja, alta = self._limites[clave]
-        fuera = (alta is not None and valor > alta) or (baja is not None and valor < baja)
         if st.activa:
-            if self._adentro_con_margen(valor, baja, alta):
-                st.dentro += 1
-                if st.dentro >= self.p.rearme_muestras:
-                    self._reiniciar(st)
-            else:
-                st.dentro = 0
+            self._actualizar_activa(st, valor, baja, alta)
             return None
-        if not fuera:
+        if not self._fuera_de_rango(valor, baja, alta):
             self._reiniciar(st)  # pico aislado: se olvida
             return self._evaluar_colmatacion(tag, variable, float(valor), ts)
+        return self._acumular_anomalia(st, tag, variable, valor, baja, alta, ts)
+
+    @staticmethod
+    def _fuera_de_rango(valor: float, baja: float | None, alta: float | None) -> bool:
+        return (alta is not None and valor > alta) or (baja is not None and valor < baja)
+
+    def _actualizar_activa(self, st: _Estado, valor: float, baja: float | None, alta: float | None) -> None:
+        if self._adentro_con_margen(valor, baja, alta):
+            st.dentro += 1
+            if st.dentro >= self.p.rearme_muestras:
+                self._reiniciar(st)
+        else:
+            st.dentro = 0
+
+    def _acumular_anomalia(
+        self,
+        st: _Estado,
+        tag: str,
+        variable: str,
+        valor: float,
+        baja: float | None,
+        alta: float | None,
+        ts: datetime,
+    ) -> EventoSistema | None:
         if st.desde is None:
             st.desde, st.muestras = ts, 1
         else:
             st.muestras += 1
-        if (ts - st.desde).total_seconds() >= self.p.ventana_s and st.muestras >= self.p.min_muestras:
-            st.activa, st.dentro = True, 0
-            st.episodio = st.desde.strftime("%Y%m%dT%H%M%S")
-            evento = EventoSistema(
-                id=f"EV-SEN-{tag}-{variable}-{st.episodio}",
-                ts=ts,
-                tipo=TipoEvento.escalado,
-                equipo=tag,
-                origen="sensor",
-                nota_ids=[],
-                resumen=(
-                    f"{variable} de {tag} fuera de límites ({valor:g}; baja {baja}, alta {alta}) "
-                    f"sostenido {int((ts - st.desde).total_seconds() // 60)} min." + self._contexto(tag, ts)
-                ),
-            )
-            self._emitir(evento)
-            log.warning("anomalía sostenida: %s", evento.resumen)
-            return evento
-        return None
+        if (ts - st.desde).total_seconds() < self.p.ventana_s or st.muestras < self.p.min_muestras:
+            return None
+        st.activa, st.dentro = True, 0
+        st.episodio = st.desde.strftime("%Y%m%dT%H%M%S")
+        evento = EventoSistema(
+            id=f"EV-SEN-{tag}-{variable}-{st.episodio}",
+            ts=ts,
+            tipo=TipoEvento.escalado,
+            equipo=tag,
+            origen="sensor",
+            nota_ids=[],
+            resumen=(
+                f"{variable} de {tag} fuera de límites ({valor:g}; baja {baja}, alta {alta}) "
+                f"sostenido {int((ts - st.desde).total_seconds() // 60)} min." + self._contexto(tag, ts)
+            ),
+        )
+        self._emitir(evento)
+        log.warning("anomalía sostenida: %s", evento.resumen)
+        return evento
 
     def _pares_colmatacion(
         self, tag: str, dps: list[dict], caudales: list[dict]

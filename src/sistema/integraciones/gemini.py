@@ -160,10 +160,11 @@ class ClienteGemini:
         if not isinstance(datos_json, (dict, list)):
             raise ErrorGemini("salida_json_tipo_invalido")
 
-        uso = bruto.get("usage") if isinstance(bruto.get("usage"), dict) else {}
-        tokens_in = int(uso.get("total_input_tokens") or 0)
-        tokens_out = int(uso.get("total_output_tokens") or 0)
-        tokens_cached = int(uso.get("total_cached_tokens") or 0)
+        raw_usage = bruto.get("usage")
+        uso: dict[str, object] = raw_usage if isinstance(raw_usage, dict) else {}
+        tokens_in = int(uso.get("total_input_tokens") or 0)  # type: ignore[call-overload]
+        tokens_out = int(uso.get("total_output_tokens") or 0)  # type: ignore[call-overload]
+        tokens_cached = int(uso.get("total_cached_tokens") or 0)  # type: ignore[call-overload]
         ms = int((time.monotonic() - t0) * 1000)
         costo = calcular_costo_usd(modelo, tokens_in, tokens_out, tokens_cached)
 

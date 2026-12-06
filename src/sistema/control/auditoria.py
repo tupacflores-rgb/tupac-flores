@@ -11,7 +11,7 @@ import threading
 from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from typing import Protocol
+from typing import Protocol, cast
 
 import psycopg
 
@@ -177,11 +177,13 @@ def _formatear_versiones(en_json: bool) -> str:
     versiones = resumen_versiones()
     if en_json:
         return json.dumps(versiones, ensure_ascii=False, indent=2)
+    prompts = cast(dict[str, dict[str, str]], versiones["prompts"])
+    modelos = cast(dict[str, dict[str, str]], versiones["modelos"])
     lineas = ["Prompts versionados:"]
-    for p in versiones["prompts"].values():  # type: ignore[union-attr]
+    for p in prompts.values():
         lineas.append(f"  - {p['nombre']} v{p['version']} (sha256:{p['sha256']})")
     lineas.append("Modelos configurados:")
-    for m in versiones["modelos"].values():  # type: ignore[union-attr]
+    for m in modelos.values():
         lineas.append(f"  - [{m['tarea']}] {m['modelo']} ({m['version']})")
     return "\n".join(lineas)
 

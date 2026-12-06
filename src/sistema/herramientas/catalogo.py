@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import Field, field_validator
@@ -55,7 +55,7 @@ class Equipos(Herramienta):
         ]
         if e.tag and not equipos:
             raise ErrorDeDatos(f"no existe el equipo {e.tag}")
-        sensores = {}
+        sensores: dict[str, list[dict[str, object]]] = {}
         for s in d.get("sensores", []):
             sensores.setdefault(s["tag"], []).append(s)
         return [{**q, "sensores": sensores.get(q["tag"], [])} for q in equipos]
@@ -285,9 +285,7 @@ class TraducirCodigo(Herramienta):
         return r
 
 
-def construir(
-    planta: PlantaApi, recuperador: Recuperador, materiales: dict | None = None
-) -> dict[str, Herramienta]:
+def construir(planta: PlantaApi, recuperador: Any, materiales: dict | None = None) -> dict[str, Herramienta]:
     m = materiales or cargar_materiales()
     lexico = getattr(recuperador, "lexico", recuperador)  # el híbrido envuelve al léxico
     tabla = TablaFallas.desde_fragmentos(lexico.fragmentos)

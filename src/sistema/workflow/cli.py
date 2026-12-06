@@ -6,6 +6,7 @@ import argparse
 import os
 import sys
 from collections.abc import Callable
+from typing import Any
 
 import paho.mqtt.publish as mqtt_publish
 from pydantic import ValidationError
@@ -79,7 +80,7 @@ def publicar_decision(
         return topico, payload
 
     enviar = publicador if publicador is not None else mqtt_publish.single
-    kwargs: dict[str, object] = {"payload": payload, "hostname": mqtt_host, "port": mqtt_port, "qos": 1}
+    kwargs: dict[str, Any] = {"payload": payload, "hostname": mqtt_host, "port": mqtt_port, "qos": 1}
     if mqtt_user:
         kwargs["auth"] = {"username": mqtt_user, "password": mqtt_password or None}
     enviar(topico, **kwargs)

@@ -20,6 +20,7 @@ import wave
 from collections import OrderedDict
 from collections.abc import Callable
 
+from langchain_core.runnables import RunnableConfig
 from planta_contrato import NotaRecorrida
 
 from .control import (
@@ -258,10 +259,14 @@ class Pipeline:
     def _t0(t_recibida: float | None) -> float:
         return t_recibida if t_recibida is not None else time.monotonic()
 
-    def _config_cadena(self, nota: NotaRecorrida, carril: str, exenta: bool = False) -> dict:
+    def _config_cadena(self, nota: NotaRecorrida, carril: str, exenta: bool = False) -> RunnableConfig:
         """El callback de consumo cuenta los pasos, corta por presupuesto y registra al terminar."""
         sesion = SesionNota(nota.id, carril, self._presupuesto, self._registro, exenta=exenta)
         return {"callbacks": [CallbackConsumo(sesion)], "run_name": f"nota-{carril}"}
+
+    def _paso_parte(self, e: dict) -> dict:
+        self.procesar_texto(e["nota"], e["texto"], e["t0"])
+        return e
 
     def _armar_cadenas(self) -> None:
         self._cadena_seguridad = paso(
@@ -273,7 +278,7 @@ class Pipeline:
                 "transcribir", lambda e: {**e, "texto": self._transcribir(e["nota"], e["audio"], "completa")}
             )
             | paso("guardar", self._paso_guardar)
-            | paso("parte", lambda e: self.procesar_texto(e["nota"], e["texto"], e["t0"]) or e)
+            | paso("parte", self._paso_parte)
         )
 
     def _paso_seguridad(self, e: dict) -> dict:

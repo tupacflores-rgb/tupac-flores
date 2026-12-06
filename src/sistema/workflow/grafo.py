@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.postgres import PostgresSaver
@@ -167,8 +168,8 @@ def _nodo_analizar_escalado(
     obtener_historial_ordenes: ObtenerHistorialOrdenes | None = None,
     router: RouterModelos | None = None,
     materiales: dict | None = None,
-) -> Callable[[WorkflowState], dict[str, object]]:
-    def analizar(state: WorkflowState) -> dict[str, object]:
+) -> Callable[[WorkflowState], dict[str, Any]]:
+    def analizar(state: WorkflowState) -> dict[str, Any]:
         evento = _evento_dict(state.get("evento"))
         equipo = evento.get("equipo")
         resumen = evento.get("resumen")
@@ -201,11 +202,8 @@ def _nodo_analizar_escalado(
             resumen, texto_contexto, evidencia, historial
         )
         revision_previa = state.get("revision")
-        errores_previos = (
-            [str(e) for e in revision_previa.get("errores", [])]
-            if isinstance(revision_previa, dict) and isinstance(revision_previa.get("errores"), list)
-            else []
-        )
+        errores_raw = revision_previa.get("errores") if isinstance(revision_previa, dict) else None
+        errores_previos = [str(e) for e in errores_raw] if isinstance(errores_raw, list) else []
 
         origen_analisis = "local"
         if analizador is None and router is not None:
@@ -238,12 +236,12 @@ def _nodo_analizar_escalado(
             analisis = AnalisisEscalado.model_validate(propuesta)
             origen_analisis = router.ultimo_origen
         else:
-            propuesta = (
+            propuesta_local: object = (
                 analizador(evento, evidencia)
                 if analizador is not None
                 else _analisis_basico(evidencia, texto_sanitizado, equipo)
             )
-            analisis = AnalisisEscalado.model_validate(propuesta)
+            analisis = AnalisisEscalado.model_validate(propuesta_local)
             if analizador is None and historial:
                 analisis, evidencia = _enriquecer_con_historial(
                     analisis, evidencia, texto_sanitizado, equipo, historial
@@ -264,8 +262,8 @@ def _nodo_analizar_fotos(
     cliente_vision: ClienteVision | None,
     descargar_imagen: DescargarImagen | None,
     router: RouterModelos | None = None,
-) -> Callable[[WorkflowState], dict[str, object]]:
-    def analizar(state: WorkflowState) -> dict[str, object]:
+) -> Callable[[WorkflowState], dict[str, Any]]:
+    def analizar(state: WorkflowState) -> dict[str, Any]:
         fotos = state.get("fotos", [])
         if not isinstance(fotos, list) or any(not isinstance(foto, dict) for foto in fotos):
             raise ValueError("fotos debe ser una lista de objetos con URL")
@@ -322,8 +320,8 @@ def _resolver_tarea_catalogo(
     return candidatas[0]
 
 
-def _nodo_redactar_orden(materiales: dict) -> Callable[[WorkflowState], dict[str, object]]:
-    def redactar(state: WorkflowState) -> dict[str, object]:
+def _nodo_redactar_orden(materiales: dict) -> Callable[[WorkflowState], dict[str, Any]]:
+    def redactar(state: WorkflowState) -> dict[str, Any]:
         evento = _evento_dict(state.get("evento"))
         equipo, evento_id = evento.get("equipo"), evento.get("id")
         if not isinstance(equipo, str) or not equipo or not isinstance(evento_id, str) or not evento_id:
@@ -348,9 +346,11 @@ def _nodo_redactar_orden(materiales: dict) -> Callable[[WorkflowState], dict[str
         detiene = False
         ejecutores: set[str] = set()
         for tarea in tareas:
-            for repuesto in tarea.get("repuestos", []):  # type: ignore[union-attr]
-                item = RepuestoOrden.model_validate(repuesto)
-                cantidades[item.codigo] = cantidades.get(item.codigo, 0) + item.cantidad
+            repuestos_tarea = tarea.get("repuestos")
+            if isinstance(repuestos_tarea, list):
+                for repuesto in repuestos_tarea:
+                    item = RepuestoOrden.model_validate(repuesto)
+                    cantidades[item.codigo] = cantidades.get(item.codigo, 0) + item.cantidad
             detencion, ejecutor = tarea.get("detiene"), tarea.get("ejecutor")
             if not isinstance(detencion, bool) or ejecutor not in {"propio", "contratista"}:
                 raise ValueError(f"El catálogo de tareas tiene datos incompletos para {tarea['codigo']}")
@@ -380,8 +380,8 @@ def _nodo_redactar_orden(materiales: dict) -> Callable[[WorkflowState], dict[str
     return redactar
 
 
-def _nodo_revisar_orden(materiales: dict) -> Callable[[WorkflowState], dict[str, object]]:
-    def revisar(state: WorkflowState) -> dict[str, object]:
+def _nodo_revisar_orden(materiales: dict) -> Callable[[WorkflowState], dict[str, Any]]:
+    def revisar(state: WorkflowState) -> dict[str, Any]:
         evento = _evento_dict(state.get("evento"))
         equipo = evento.get("equipo")
         if not isinstance(equipo, str) or not equipo:
@@ -425,8 +425,8 @@ def _repuestos_bloqueados_no_justificados(state: WorkflowState, orden: OrdenBorr
 def _nodo_evaluar_aprobacion(
     buscar_orden_abierta: BuscarOrdenAbierta | None = None,
     registro_decisiones: RegistroDecisiones | None = None,
-) -> Callable[[WorkflowState], dict[str, object]]:
-    def evaluar(state: WorkflowState) -> dict[str, object]:
+) -> Callable[[WorkflowState], dict[str, Any]]:
+    def evaluar(state: WorkflowState) -> dict[str, Any]:
         orden = OrdenBorrador.model_validate(state.get("orden"))
         inventario = state.get("inventario")
         catalogo_tareas = state.get("catalogo_tareas")
@@ -488,7 +488,7 @@ def _nodo_evaluar_aprobacion(
     return evaluar
 
 
-def _nodo_esperar_decision(state: WorkflowState) -> dict[str, object]:
+def _nodo_esperar_decision(state: WorkflowState) -> dict[str, Any]:
     motivo = state.get("motivo_pendiente")
     if not isinstance(motivo, str) or not motivo:
         raise ValueError("esperar_decision requiere motivo_pendiente")
@@ -505,7 +505,7 @@ def _nodo_esperar_decision(state: WorkflowState) -> dict[str, object]:
     return salida
 
 
-def _nodo_esperar_supervisor(state: WorkflowState) -> dict[str, object]:
+def _nodo_esperar_supervisor(state: WorkflowState) -> dict[str, Any]:
     respuesta = interrupt(
         {"orden": state.get("orden"), "diferencias_cierre": state.get("diferencias_cierre", [])}
     )
@@ -517,7 +517,7 @@ def _nodo_esperar_supervisor(state: WorkflowState) -> dict[str, object]:
     return salida
 
 
-def _nodo_esperar_inspector(state: WorkflowState) -> dict[str, object]:
+def _nodo_esperar_inspector(state: WorkflowState) -> dict[str, Any]:
     respuesta = interrupt(
         {"orden": state.get("orden"), "diferencias_cierre": state.get("diferencias_cierre", [])}
     )
@@ -532,7 +532,7 @@ def _nodo_esperar_inspector(state: WorkflowState) -> dict[str, object]:
     return salida
 
 
-def _nodo_esperar_cierre(state: WorkflowState) -> dict[str, object]:
+def _nodo_esperar_cierre(state: WorkflowState) -> dict[str, Any]:
     orden_id = state.get("correlation_id")
     if not isinstance(orden_id, str) or not orden_id:
         raise ValueError("esperar_cierre requiere correlation_id")
@@ -547,8 +547,8 @@ def _nodo_esperar_cierre(state: WorkflowState) -> dict[str, object]:
 def _nodo_interpretar_cierre(
     cliente_asr: ClienteAsr | None,
     descargar_audio: DescargarAudio | None,
-) -> Callable[[WorkflowState], dict[str, object]]:
-    def interpretar(state: WorkflowState) -> dict[str, object]:
+) -> Callable[[WorkflowState], dict[str, Any]]:
+    def interpretar(state: WorkflowState) -> dict[str, Any]:
         nota = NotaCierre.model_validate(state.get("cierre"))
         transcripcion = ""
         advertencias: list[str] = []
@@ -579,7 +579,7 @@ def _nodo_interpretar_cierre(
     return interpretar
 
 
-def _nodo_comparar_cierre(state: WorkflowState) -> dict[str, object]:
+def _nodo_comparar_cierre(state: WorkflowState) -> dict[str, Any]:
     orden = OrdenSistema.model_validate(state.get("orden_sistema"))
     cierre = CierreValidado.model_validate(state.get("cierre_validado"))
     if orden.id != cierre.orden_id:
@@ -590,18 +590,19 @@ def _nodo_comparar_cierre(state: WorkflowState) -> dict[str, object]:
 
 def _crear_nodo_comparar_cierre(
     registro_decisiones: RegistroDecisiones | None = None,
-) -> Callable[[WorkflowState], dict[str, object]]:
-    def comparar(state: WorkflowState) -> dict[str, object]:
+) -> Callable[[WorkflowState], dict[str, Any]]:
+    def comparar(state: WorkflowState) -> dict[str, Any]:
         salida = _nodo_comparar_cierre(state)
         if registro_decisiones is not None:
             orden = OrdenSistema.model_validate(state.get("orden_sistema"))
-            diferencias = salida.get("diferencias_cierre", [])
+            diferencias = salida.get("diferencias_cierre")
+            n_dif = len(diferencias) if isinstance(diferencias, list) else 0
             registro_decisiones.registrar(
                 orden.id,
                 "cierre",
                 "local_codigo",
                 "determinista",
-                resultado={"diferencias": len(diferencias)},
+                resultado={"diferencias": n_dif},
             )
         return salida
 
@@ -674,8 +675,8 @@ def _nodo_guardar_pendiente(
     salida: SalidaWorkflow | None,
     registrar_estado_orden: RegistrarEstadoOrden | None = None,
     ahora_fn: Callable[[], datetime] | None = None,
-) -> Callable[[WorkflowState], dict[str, object]]:
-    def guardar(state: WorkflowState) -> dict[str, object]:
+) -> Callable[[WorkflowState], dict[str, Any]]:
+    def guardar(state: WorkflowState) -> dict[str, Any]:
         motivo = state.get("motivo_pendiente")
         if not isinstance(motivo, str) or not motivo:
             raise ValueError("guardar_pendiente requiere motivo_pendiente")
@@ -690,8 +691,8 @@ def _nodo_guardar_aprobada(
     salida: SalidaWorkflow | None,
     registrar_estado_orden: RegistrarEstadoOrden | None = None,
     ahora_fn: Callable[[], datetime] | None = None,
-) -> Callable[[WorkflowState], dict[str, object]]:
-    def guardar(state: WorkflowState) -> dict[str, object]:
+) -> Callable[[WorkflowState], dict[str, Any]]:
+    def guardar(state: WorkflowState) -> dict[str, Any]:
         if state.get("aprobada_por_reglas") is not True and state.get("decision_planificador") != "aprobada":
             raise ValueError("guardar_aprobada requiere aprobación de reglas o del planificador")
         orden = _orden_sistema_desde_borrador(state, EstadoOrden.aprobada, motivo=None, ahora_fn=ahora_fn)
@@ -705,8 +706,8 @@ def _nodo_rechazar_orden(
     salida: SalidaWorkflow | None,
     registrar_estado_orden: RegistrarEstadoOrden | None = None,
     ahora_fn: Callable[[], datetime] | None = None,
-) -> Callable[[WorkflowState], dict[str, object]]:
-    def guardar(state: WorkflowState) -> dict[str, object]:
+) -> Callable[[WorkflowState], dict[str, Any]]:
+    def guardar(state: WorkflowState) -> dict[str, Any]:
         if state.get("decision_planificador") == "rechazada":
             motivo = state.get("motivo_pendiente")
             motivo_rechazo = (
@@ -745,8 +746,8 @@ def _nodo_marcar_ejecutada(
     salida: SalidaWorkflow | None,
     registrar_estado_orden: RegistrarEstadoOrden | None = None,
     ahora_fn: Callable[[], datetime] | None = None,
-) -> Callable[[WorkflowState], dict[str, object]]:
-    def marcar(state: WorkflowState) -> dict[str, object]:
+) -> Callable[[WorkflowState], dict[str, Any]]:
+    def marcar(state: WorkflowState) -> dict[str, Any]:
         orden = OrdenSistema.model_validate(state.get("orden_sistema"))
         cierre = NotaCierre.model_validate(state.get("cierre"))
         if cierre.orden_id != orden.id:
@@ -762,8 +763,8 @@ def _nodo_cerrar_orden(
     salida: SalidaWorkflow | None,
     registrar_estado_orden: RegistrarEstadoOrden | None = None,
     ahora_fn: Callable[[], datetime] | None = None,
-) -> Callable[[WorkflowState], dict[str, object]]:
-    def cerrar(state: WorkflowState) -> dict[str, object]:
+) -> Callable[[WorkflowState], dict[str, Any]]:
+    def cerrar(state: WorkflowState) -> dict[str, Any]:
         if state.get("decision_supervisor") != "cerrar":
             raise ValueError("cerrar_orden requiere decision_supervisor cerrar")
         orden = OrdenSistema.model_validate(state.get("orden_sistema"))
@@ -779,8 +780,8 @@ def _nodo_guardar_observada(
     salida: SalidaWorkflow | None,
     registrar_estado_orden: RegistrarEstadoOrden | None = None,
     ahora_fn: Callable[[], datetime] | None = None,
-) -> Callable[[WorkflowState], dict[str, object]]:
-    def guardar(state: WorkflowState) -> dict[str, object]:
+) -> Callable[[WorkflowState], dict[str, Any]]:
+    def guardar(state: WorkflowState) -> dict[str, Any]:
         if state.get("decision_inspector") != "observar":
             raise ValueError("guardar_observada requiere decision_inspector observar")
         orden = OrdenSistema.model_validate(state.get("orden_sistema"))
@@ -806,14 +807,15 @@ def _fecha_inicio_orden(state: WorkflowState, orden: OrdenSistema) -> str | date
 def _nodo_calcular_habilita(
     precios_contrato: Mapping[str, Decimal] | None = None,
     precios_por_lista: Mapping[str, Mapping[str, Decimal]] | None = None,
-) -> Callable[[WorkflowState], dict[str, object]]:
-    def calcular(state: WorkflowState) -> dict[str, object]:
+) -> Callable[[WorkflowState], dict[str, Any]]:
+    def calcular(state: WorkflowState) -> dict[str, Any]:
         orden = OrdenSistema.model_validate(state.get("orden_sistema"))
         cierre = CierreValidado.model_validate(state.get("cierre_validado"))
         inventario = state.get("inventario")
         if not isinstance(inventario, dict):
             raise ValueError("calcular_habilita requiere inventario con costos de repuestos")
         fecha_inicio = _fecha_inicio_orden(state, orden)
+        precios: Mapping[str, Decimal] | None
         if precios_por_lista is not None:
             lista = lista_contractual_para_fecha(fecha_inicio)
             precios = precios_por_lista[lista]
@@ -830,8 +832,8 @@ def _nodo_emitir_habilita(
     asignar_numero_habilita: AsignarNumeroHabilita | None,
     registrar_estado_orden: RegistrarEstadoOrden | None = None,
     ahora_fn: Callable[[], datetime] | None = None,
-) -> Callable[[WorkflowState], dict[str, object]]:
-    def emitir(state: WorkflowState) -> dict[str, object]:
+) -> Callable[[WorkflowState], dict[str, Any]]:
+    def emitir(state: WorkflowState) -> dict[str, Any]:
         orden = OrdenSistema.model_validate(state.get("orden_sistema"))
         monto = state.get("monto_habilita_usd")
         if isinstance(monto, bool) or not isinstance(monto, (float, int)) or monto < 0:
@@ -937,37 +939,44 @@ def construir_grafo(
     precios_por_lista = None if precios_contrato is not None else cargar_precios_por_lista()
     if recuperador is None:
         directorio_corpus = Path(__file__).resolve().parents[1] / "datos" / "documentos"
-        recuperador = Recuperador(cargar_corpus(directorio_corpus))
+        recuperador_efectivo: RecuperadorProtocol = Recuperador(cargar_corpus(directorio_corpus))
+    else:
+        recuperador_efectivo = recuperador
 
     builder = StateGraph(WorkflowState)
-    builder.add_node("analizar_fotos", _nodo_analizar_fotos(cliente_vision, descargar_imagen, router))
-    builder.add_node(
-        "analizar_escalado",
-        _nodo_analizar_escalado(recuperador, analizador, obtener_historial_ordenes, router, materiales),
+    nodos: tuple[tuple[str, Callable[[WorkflowState], dict[str, Any]]], ...] = (
+        ("analizar_fotos", _nodo_analizar_fotos(cliente_vision, descargar_imagen, router)),
+        (
+            "analizar_escalado",
+            _nodo_analizar_escalado(
+                recuperador_efectivo, analizador, obtener_historial_ordenes, router, materiales
+            ),
+        ),
+        ("redactar_orden", _nodo_redactar_orden(materiales)),
+        ("revisar_orden", _nodo_revisar_orden(materiales)),
+        ("evaluar_aprobacion", _nodo_evaluar_aprobacion(buscar_orden_abierta, registro_decisiones)),
+        ("guardar_pendiente", _nodo_guardar_pendiente(salida, registrar_estado_orden, ahora_fn)),
+        ("rechazar_orden", _nodo_rechazar_orden(salida, registrar_estado_orden, ahora_fn)),
+        ("guardar_aprobada", _nodo_guardar_aprobada(salida, registrar_estado_orden, ahora_fn)),
+        ("marcar_ejecutada", _nodo_marcar_ejecutada(salida, registrar_estado_orden, ahora_fn)),
+        ("interpretar_cierre", _nodo_interpretar_cierre(cliente_asr, descargar_audio)),
+        ("comparar_cierre", _crear_nodo_comparar_cierre(registro_decisiones)),
+        ("calcular_habilita", _nodo_calcular_habilita(precios_contrato, precios_por_lista)),
+        (
+            "emitir_habilita",
+            _nodo_emitir_habilita(salida, asignar_numero_habilita, registrar_estado_orden, ahora_fn),
+        ),
+        ("cerrar_orden", _nodo_cerrar_orden(salida, registrar_estado_orden, ahora_fn)),
+        ("guardar_observada", _nodo_guardar_observada(salida, registrar_estado_orden, ahora_fn)),
+        ("esperar_decision", _nodo_esperar_decision),
+        ("esperar_cierre", _nodo_esperar_cierre),
+        ("esperar_nuevo_cierre", _nodo_esperar_cierre),
+        ("esperar_supervisor", _nodo_esperar_supervisor),
+        ("esperar_inspector", _nodo_esperar_inspector),
     )
-    builder.add_node("redactar_orden", _nodo_redactar_orden(materiales))
-    builder.add_node("revisar_orden", _nodo_revisar_orden(materiales))
-    builder.add_node(
-        "evaluar_aprobacion", _nodo_evaluar_aprobacion(buscar_orden_abierta, registro_decisiones)
-    )
-    builder.add_node("guardar_pendiente", _nodo_guardar_pendiente(salida, registrar_estado_orden, ahora_fn))
-    builder.add_node("rechazar_orden", _nodo_rechazar_orden(salida, registrar_estado_orden, ahora_fn))
-    builder.add_node("guardar_aprobada", _nodo_guardar_aprobada(salida, registrar_estado_orden, ahora_fn))
-    builder.add_node("marcar_ejecutada", _nodo_marcar_ejecutada(salida, registrar_estado_orden, ahora_fn))
-    builder.add_node("interpretar_cierre", _nodo_interpretar_cierre(cliente_asr, descargar_audio))
-    builder.add_node("comparar_cierre", _crear_nodo_comparar_cierre(registro_decisiones))
-    builder.add_node("calcular_habilita", _nodo_calcular_habilita(precios_contrato, precios_por_lista))
-    builder.add_node(
-        "emitir_habilita",
-        _nodo_emitir_habilita(salida, asignar_numero_habilita, registrar_estado_orden, ahora_fn),
-    )
-    builder.add_node("cerrar_orden", _nodo_cerrar_orden(salida, registrar_estado_orden, ahora_fn))
-    builder.add_node("guardar_observada", _nodo_guardar_observada(salida, registrar_estado_orden, ahora_fn))
-    builder.add_node("esperar_decision", _nodo_esperar_decision)
-    builder.add_node("esperar_cierre", _nodo_esperar_cierre)
-    builder.add_node("esperar_nuevo_cierre", _nodo_esperar_cierre)
-    builder.add_node("esperar_supervisor", _nodo_esperar_supervisor)
-    builder.add_node("esperar_inspector", _nodo_esperar_inspector)
+    builder_dyn: Any = builder
+    for nombre_nodo, fn_nodo in nodos:
+        builder_dyn.add_node(nombre_nodo, fn_nodo)
 
     builder.add_edge(START, "analizar_fotos")
     builder.add_edge("analizar_fotos", "analizar_escalado")

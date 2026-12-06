@@ -7,6 +7,7 @@ Nada se descarga en runtime: los modelos viven dentro de las imágenes (Plan Mae
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 
@@ -16,7 +17,7 @@ def _bool(valor: str | None, defecto: bool) -> bool:
     return valor.strip().lower() in {"1", "true", "si", "sí", "yes", "on"}
 
 
-def _client_id(e: dict[str, str], defecto: str) -> str:
+def _client_id(e: Mapping[str, str], defecto: str) -> str:
     """`<proyecto de compose>-agente`: dos stacks del mismo código (pruebas y corrector) no comparten sesión
     MQTT ni se expulsan entre sí. `MQTT_CLIENT_ID` lo pisa si se define."""
     if e.get("MQTT_CLIENT_ID"):

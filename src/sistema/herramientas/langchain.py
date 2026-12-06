@@ -14,6 +14,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 from langchain_core.tools import StructuredTool, ToolException
 
@@ -57,5 +58,5 @@ async def herramientas_mcp(env: dict[str, str] | None = None) -> list:
     """Las tools del servidor MCP como `BaseTool` de LangChain (vía langchain-mcp-adapters)."""
     from langchain_mcp_adapters.client import MultiServerMCPClient
 
-    cliente = MultiServerMCPClient({"herramientas": parametros_servidor_mcp(env)})
+    cliente = MultiServerMCPClient(cast(Any, {"herramientas": parametros_servidor_mcp(env)}))
     return await cliente.get_tools()
