@@ -124,7 +124,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     mqtt_host = getattr(args, "mqtt_host", os.environ.get("MQTT_HOST", "localhost"))
-    mqtt_port = getattr(args, "mqtt_port", int(os.environ.get("MQTT_PORT", "1883")))
+    puerto_env = os.environ.get("MQTT_PUERTO") or os.environ.get("MQTT_PORT") or "1883"
+    mqtt_port = getattr(args, "mqtt_port", int(puerto_env))
     mqtt_user = getattr(args, "mqtt_user", os.environ.get("MQTT_USUARIO", ""))
     mqtt_password = getattr(args, "mqtt_password", os.environ.get("MQTT_PASSWORD", ""))
     mqtt_tls_env = os.environ.get("MQTT_TLS", "").strip().lower() in {"1", "true", "si", "sí", "yes"}

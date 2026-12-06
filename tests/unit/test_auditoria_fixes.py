@@ -896,3 +896,22 @@ def test_n06_cobertura_mqtt_callbacks_y_helpers_agente(tmp_path, monkeypatch):
     agente.base.registrar_nota = lambda *_a: True  # type: ignore[method-assign]
     agente.recuperar_journal_notas()
     assert not agente.journal.extraer({"nota"})
+
+
+def test_v3_02_cli_soporta_mqtt_puerto_y_fallback_mqtt_port(monkeypatch):
+    from sistema.workflow import cli as cli_mod
+
+    puertos: list[int] = []
+    monkeypatch.setattr(
+        cli_mod,
+        "publicar_decision",
+        lambda *_a, **kw: puertos.append(kw["mqtt_port"]) or ("t", "{}"),
+    )
+    monkeypatch.delenv("MQTT_PORT", raising=False)
+    monkeypatch.setenv("MQTT_PUERTO", "2883")
+    assert cli_mod.main(["planificador", "OT-1", "--decision", "aprobada"]) == 0
+
+    monkeypatch.delenv("MQTT_PUERTO", raising=False)
+    monkeypatch.setenv("MQTT_PORT", "3883")
+    assert cli_mod.main(["planificador", "OT-1", "--decision", "aprobada"]) == 0
+    assert puertos == [2883, 3883]
