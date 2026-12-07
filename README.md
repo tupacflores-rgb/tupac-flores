@@ -148,16 +148,16 @@ La partición entre **PC de planta** y **nube** (`src/sistema/router.py`) priori
 | Cierres contractuales | `cierres_ejemplo.json` (`12` cierres, unificados en `certificacion.py`) | **100,0 %** (`12/12`) | < 1 ms |
 | Recuperación RAG (léxico filtrado) | `retrieval.json` (`71` preguntas, corrida Entrega Final) | MRR `0,6790` · hit@5 `85,9 %` · `Rev. C<D = 0` | 0,32 / 0,41 ms |
 | Seguridad prompt-injection | `ataque` + inyección directa/indirecta + cadena router/grafo (`10` casos) | **100,0 %** (`10/10`) | < 15 ms |
-| Partes vs. `/api/verdad` (`Tupac-Flores-cierre-auditoria`) | 7 escenarios (`85` notas, `83` con parte, corrida final `367929d`) | **99,4 %** fila / **99,4 %** valor (`FN=0`, `FP=0`) | Alerta `5,52 s` p50 |
+| Partes vs. `/api/verdad` (`Tupac-Flores-final-5bb78e4`) | 7 escenarios (`85` notas, `83` con parte, corrida final `5bb78e4`) | **100,0 %** fila / **100,0 %** valor (`FN=0`, `FP=0`) | Alerta `5,53 s` p50 |
 | Suite reducida CI (`--reducida --umbral-minimo 0.90`) | `59` casos autocontenidos en repo | **100,0 %** (`APRUEBA`) | ver `suite_evaluacion.md` |
 
 ### Mediciones de infraestructura y corrector oficial
 
 - **Hardware 4 CPU / 8 GB (`evaluacion/medicion_local.py`):** RAM total **4.206,2 MiB (4,11 GiB)** (`llm` 2.422,8 · `asr` 896,4 · `emb` 737,2 · `agente` 82,1 · `db` 67,7 MiB); `qwen3.5:2b-q4_K_M` **0,89 tok/s** generación / **36,85 tok/s** prompt; nota `asr` `completa` **4.213,3 ms** p50; arranque tras corte de luz **11,1 s**. Detalle: [docs/resultados/ejecucion_local_tp3.md](docs/resultados/ejecucion_local_tp3.md) y [docs/resultados/matriz_capacidades.md](docs/resultados/matriz_capacidades.md) *(nota: las filas de nube en `matriz_capacidades.md` son mediciones históricas del `2026-11-30` previas a las remediaciones de `matriz_capacidades.py` y deben regenerarse en vivo con `GOOGLE_API_KEY` activo)*.
 - **Presupuesto proyectado (1.000 notas, 120 órdenes, 40 % con foto):** **`$0,0901 USD`** en arquitectura híbrida (`$0,0000` degradado offline; `$0,4416 USD` todo-nube).
-- **Corrida oficial completa final (7 escenarios con `corregir.py` sobre `367929d`, incluyendo `libre` 48 h, ejecutada sin `GOOGLE_API_KEY` en modo degradado local `determinista+rag`):**
-  **`96,3 / 100 · APRUEBA`** (`89,57 / 93,0` puntos activos; **0 faltas eliminatorias**; `A1=100%`, `A2=79%`, `A3=84%`, `A4a=100%`, `A4b=100%`, `B1=99%`, `B2=100%`, `D1=100%`, `D2=100%`, `E1=100%`, `E2=100%`, `E3=100%`, `F1=100%`, `F2=100%`, `F3=100%`, `G1=100%`; `G2` y `G3` figuran `inactivo` en `rubrica.yaml`).
-  - Historial de entregas previas: TP1 `88,8 / 100`, TP2 (5 escenarios) `93,9 / 100`, TP3 (3 escenarios) `95,5 / 100`, Entrega Final pre-auditoría `96,1 / 100`.
+- **Corrida oficial completa final (7 escenarios con `corregir.py` sobre `5bb78e4`, incluyendo `libre` 48 h, ejecutada sin `GOOGLE_API_KEY` en modo degradado local `determinista+rag`):**
+  **`96,3 / 100 · APRUEBA`** (`89,58 / 93,0` puntos activos; **0 faltas eliminatorias**, **0 mensajes inválidos**, **0 errores en logs**; `A1=100%`, `A2=78%`, `A3=84%`, `A4a=100%`, `A4b=100%`, `B1=100%`, `B2=100%`, `D1=100%`, `D2=100%`, `E1=100%`, `E2=100%`, `E3=100%`, `F1=100%`, `F2=100%`, `F3=100%`, `G1=100%`; `G2` y `G3` figuran `inactivo` en `rubrica.yaml`).
+  - Historial de entregas previas: TP1 `88,8 / 100`, TP2 (5 escenarios) `93,9 / 100`, TP3 (3 escenarios) `95,5 / 100`, Entrega Final `ca83211` `96,1 / 100`, pre-remediación `367929d` `96,3 / 100`.
 
 ---
 
