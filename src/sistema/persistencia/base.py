@@ -346,6 +346,13 @@ class Base:
             (error[:500], item_id),
         )
 
+    def marcar_sincronizacion_fallida(self, item_id: int, error: str) -> None:
+        self.ejecutar(
+            "UPDATE cola_sincronizacion SET estado = 'fallida', intentos = intentos + 1, "
+            "ultimo_error = %s WHERE id = %s",
+            (error[:500], item_id),
+        )
+
     # -- registro de decisiones (Entrega 3) ---------------------------------------------------------
 
     def registrar_decision(self, d: dict) -> None:
@@ -457,7 +464,9 @@ class Base:
         """
 
         def borrar(sql: str, params: tuple = ()) -> int:
-            return len(self.ejecutar(sql + " RETURNING 1", params))
+            with self.conectar() as con:
+                cur = con.execute(sql, params)
+                return max(0, int(cur.rowcount or 0))
 
         cerrados = ("confirmado", "pendiente_validacion", "sin_filas")
         return {

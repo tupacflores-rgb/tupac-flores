@@ -33,12 +33,16 @@ class Sincronizacion:
         estado: EstadoCompartido,
         base: AlmacenSincronizacion | None = None,
         procesador: Callable[[dict], bool] | None = None,
+        max_intentos: int = 5,
     ):
         self._estado = estado
         self._base = base
         self._procesador = procesador
+        self._max_intentos = max(1, int(max_intentos))
         self._pendientes_memoria: OrderedDict[str, dict] = OrderedDict()
+        self._intentos_memoria: dict[str, int] = {}
         self._lock = threading.Lock()
+        self._drenaje_lock = threading.Lock()
 
     def asignar_procesador(self, procesador: Callable[[dict], bool] | None) -> None:
         with self._lock:
@@ -104,9 +108,11 @@ class Sincronizacion:
         return total
 
     def _ejecutar_item(self, item: dict) -> bool:
-        if self._procesador is None:
+        with self._lock:
+            procesador = self._procesador
+        if procesador is None:
             return True
-        return bool(self._procesador(item))
+        return bool(procesador(item))
 
     def _registrar_error_item(self, base: AlmacenSincronizacion, item_id: int, mensaje: str) -> None:
         try:
@@ -114,23 +120,57 @@ class Sincronizacion:
         except Exception as exc:
             log.warning("no se pudo registrar error de sincronización para id=%s: %s", item_id, exc)
 
-    def _procesar_item_base(self, base: AlmacenSincronizacion, item: dict) -> bool:
+    def _marcar_fallida_item(self, base: AlmacenSincronizacion, item_id: int, mensaje: str) -> bool:
+        fn = getattr(base, "marcar_sincronizacion_fallida", None)
+        if fn is None:
+            self._registrar_error_item(base, item_id, mensaje)
+            return False
+        try:
+            fn(item_id, mensaje)
+            return True
+        except Exception as exc:
+            log.warning("no se pudo marcar fallida la sincronización id=%s: %s", item_id, exc)
+            return False
+
+    def _procesar_item_base(self, base: AlmacenSincronizacion, item: dict) -> tuple[bool, bool]:
+        """Devuelve `(continuar_drenaje, contabilizar_procesado)`."""
+        intentos_previos = int(item.get("intentos", 0))
         try:
             ok = self._ejecutar_item(item)
         except Exception as exc:
-            self._registrar_error_item(base, item["id"], str(exc))
+            msg = str(exc)
+            if intentos_previos + 1 >= self._max_intentos and self._marcar_fallida_item(
+                base, item["id"], msg
+            ):
+                log.error(
+                    "ítem FIFO %s pasado a estado fallida tras %d intentos (%s)",
+                    item.get("clave"),
+                    intentos_previos + 1,
+                    msg,
+                )
+                return True, False
+            self._registrar_error_item(base, item["id"], msg)
             log.warning("error sincronizando ítem FIFO %s: %s", item.get("clave"), exc)
-            return False
+            return False, False
         if not ok:
+            if intentos_previos + 1 >= self._max_intentos and self._marcar_fallida_item(
+                base, item["id"], "max_intentos_agotados"
+            ):
+                log.error(
+                    "ítem FIFO %s pasado a estado fallida tras %d reintentos",
+                    item.get("clave"),
+                    intentos_previos + 1,
+                )
+                return True, False
             if self._procesador is not None:
                 self._registrar_error_item(base, item["id"], "procesador_reintentar")
-            return False
+            return False, False
         try:
             base.marcar_sincronizada(item["id"])
         except Exception as exc:
             log.warning("no se pudo marcar sincronizada %s: %s", item.get("clave"), exc)
-            return False
-        return True
+            return False, False
+        return True, True
 
     def _drenar_base(self, base: AlmacenSincronizacion) -> tuple[int, bool]:
         procesados = 0
@@ -143,44 +183,62 @@ class Sincronizacion:
             if not lote:
                 return procesados, False
             for item in lote:
-                if not self._estado.enlace_ok or not self._procesar_item_base(base, item):
+                if not self._estado.enlace_ok:
                     return procesados, True
-                procesados += 1
+                continuar, contado = self._procesar_item_base(base, item)
+                if not continuar:
+                    return procesados, True
+                if contado:
+                    procesados += 1
         return procesados, True
 
     def _drenar_memoria(self) -> int:
         procesados = 0
-        for clave in list(self._pendientes_memoria):
-            if not self._estado.enlace_ok:
-                break
-            item = self._pendientes_memoria[clave]
+        while self._estado.enlace_ok:
+            with self._lock:
+                if not self._pendientes_memoria:
+                    break
+                clave = next(iter(self._pendientes_memoria))
+                item = dict(self._pendientes_memoria[clave])
             try:
                 ok = self._ejecutar_item(item)
             except Exception as exc:
                 log.warning("error sincronizando ítem en memoria %s: %s", clave, exc)
+                ok = False
+            with self._lock:
+                if ok:
+                    self._pendientes_memoria.pop(clave, None)
+                    self._intentos_memoria.pop(clave, None)
+                    procesados += 1
+                    continue
+                intentos = self._intentos_memoria.get(clave, 0) + 1
+                self._intentos_memoria[clave] = intentos
+                if intentos >= self._max_intentos:
+                    log.error("ítem en memoria %s descartado tras %d intentos", clave, intentos)
+                    self._pendientes_memoria.pop(clave, None)
+                    self._intentos_memoria.pop(clave, None)
+                    continue
                 break
-            if not ok:
-                break
-            self._pendientes_memoria.pop(clave, None)
-            procesados += 1
         return procesados
 
     def sincronizar(self) -> int:
-        """Con enlace arriba, drena la cola en estricto orden FIFO. Devuelve cuántos ítems procesó."""
-        with self._lock:
-            self._volcar_memoria_a_base()
-            if not self._estado.enlace_ok:
-                self._estado.pendientes = self._contar_total_unlocked()
-                return 0
+        """Con enlace arriba, drena la cola en estricto orden FIFO sin bloquear `registrar()`."""
+        with self._drenaje_lock:
+            with self._lock:
+                self._volcar_memoria_a_base()
+                if not self._estado.enlace_ok:
+                    self._estado.pendientes = self._contar_total_unlocked()
+                    return 0
+                base = self._base_lista()
 
             procesados = 0
             freno_por_error = False
-            base = self._base_lista()
             if base is not None:
                 procesados, freno_por_error = self._drenar_base(base)
             if not freno_por_error and self._estado.enlace_ok:
                 procesados += self._drenar_memoria()
-            self._estado.pendientes = self._contar_total_unlocked()
+            with self._lock:
+                self._estado.pendientes = self._contar_total_unlocked()
 
         if procesados:
             log.info("enlace restablecido: %d ítems sincronizados en orden FIFO", procesados)

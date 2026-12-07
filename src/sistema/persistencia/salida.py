@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from collections import Counter
 from collections.abc import Callable
 from typing import Protocol
 
@@ -54,7 +55,7 @@ class Salida:
         self._base = base
         self._journal = journal
         self._publicar = publicar
-        self._en_vuelo: set[str] = set()
+        self._en_vuelo: Counter[str] = Counter()
         self._lock = threading.Lock()
 
     # -- camino principal ---------------------------------------------------------------------------
@@ -67,9 +68,10 @@ class Salida:
         """Registra la intención de **todos** los mensajes del lote antes de publicar el primero.
 
         Si el proceso muere en medio, la recuperación los publica a todos (p. ej. la alerta y su aviso)."""
-        ids = {m[0] for m in mensajes}
+        ids = [m[0] for m in mensajes]
         with self._lock:
-            self._en_vuelo |= ids
+            for id_ in ids:
+                self._en_vuelo[id_] += 1
         try:
             a_publicar = [
                 (id_, topico, modelo)
@@ -80,7 +82,11 @@ class Salida:
             return all(resultados)
         finally:
             with self._lock:
-                self._en_vuelo -= ids
+                for id_ in ids:
+                    if self._en_vuelo[id_] <= 1:
+                        self._en_vuelo.pop(id_, None)
+                    else:
+                        self._en_vuelo[id_] -= 1
 
     def _intencion(self, id_: str, topico: str, payload: dict) -> bool:
         """Registra la intención. Devuelve False si el id ya estaba y figura publicado."""
@@ -114,20 +120,24 @@ class Salida:
 
     def recuperar(self) -> int:
         """Importa el journal a la base y republica lo pendiente. Devuelve cuántos mensajes republicó."""
-        extraidos = self._journal.extraer({"salida"})
-        for i, r in enumerate(extraidos):
-            d = r["datos"]
+        fallo_import = False
+
+        def _importar(registro: dict) -> None:
+            nonlocal fallo_import
+            d = registro["datos"]
             try:
                 self._base.encolar_salida(d["id"], d["topico"], d["payload"])
             except Exception:
-                # La base sigue caída: lo que falta importar vuelve al journal y se reintenta más tarde.
-                for pendiente in extraidos[i:]:
-                    self._journal.agregar("salida", pendiente["datos"])
-                return 0
+                fallo_import = True
+                raise
+
+        self._journal.procesar({"salida"}, _importar)
+        if fallo_import:
+            return 0
         republicados = 0
         for id_, topico, payload in self._base.salidas_pendientes():
             with self._lock:
-                if id_ in self._en_vuelo:
+                if self._en_vuelo.get(id_, 0) > 0:
                     continue
             try:
                 modelo = MODELOS[topico].model_validate(payload)

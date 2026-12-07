@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS cola_sincronizacion (
     clave_idempotencia text NOT NULL UNIQUE,
     tipo               text NOT NULL,
     payload            jsonb NOT NULL DEFAULT '{}'::jsonb,
-    estado             text NOT NULL DEFAULT 'pendiente' CHECK (estado IN ('pendiente', 'sincronizada')),
+    estado             text NOT NULL DEFAULT 'pendiente' CHECK (estado IN ('pendiente', 'sincronizada', 'fallida')),
     intentos           integer NOT NULL DEFAULT 0,
     ultimo_error       text,
     creado             timestamptz NOT NULL DEFAULT now(),
@@ -160,10 +160,9 @@ BEGIN
         ALTER TABLE salida ADD CONSTRAINT salida_estado_check
             CHECK (estado IN ('a_publicar', 'publicada', 'invalida'));
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'cola_sincronizacion_estado_check') THEN
-        ALTER TABLE cola_sincronizacion ADD CONSTRAINT cola_sincronizacion_estado_check
-            CHECK (estado IN ('pendiente', 'sincronizada'));
-    END IF;
+    ALTER TABLE cola_sincronizacion DROP CONSTRAINT IF EXISTS cola_sincronizacion_estado_check;
+    ALTER TABLE cola_sincronizacion ADD CONSTRAINT cola_sincronizacion_estado_check
+        CHECK (estado IN ('pendiente', 'sincronizada', 'fallida'));
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'orden_workflow_estado_check') THEN
         ALTER TABLE orden_workflow ADD CONSTRAINT orden_workflow_estado_check CHECK (
             estado IN (
