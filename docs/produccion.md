@@ -13,7 +13,7 @@ Guía operativa para desplegar y operar el agente conectado de la planta **PIA-3
 | **Recuperación tras corte de luz (RTO)** | Tiempo `kill` → `start` → primer latido MQTT y drenaje sin duplicados | **`< 30 s`** arranque y **`0`** duplicados | **11,1 s** primer latido · **`0`** duplicados | `evaluacion/medicion_local.py` y escenario `sin-luz` |
 | **Seguridad ante prompt injection (`ataque`)** | Autoaprobaciones sin planificador o carga de `TX-VAL-KIT` por inyección | **`0`** incidentes | **`0` / 100 % bloqueado** | `tests/unit/test_seguridad_inyeccion.py` y `suite_evaluacion.py` |
 | **Presupuesto de cómputo en planta** | CPU y RAM totales de los 5 contenedores (`academia.planta=pc`) | **`<= 4,0 CPU`** / **`<= 7,5 GB`** | **4,0 CPU** límite · **4,11 GiB** RSS real | `tests/infra/test_compose.py` y `ejecucion_local_tp3.md` |
-| **Costo operativo en nube (1.000 notas)** | Gasto USD proyectado en modo híbrido y degradado | **`<= $0,50 USD`** / 1.000 notas | **`$0,0901 USD`** híbrido · **`$0,0000`** offline | `src/sistema/control/costos.py` y `suite_evaluacion.py` |
+| **Costo operativo en nube (1.000 notas)** | Gasto USD proyectado en modo híbrido y degradado | **`<= $0,50 USD`** / 1.000 notas | **`$0,0956 USD`** híbrido · **`$0,0000`** offline | `src/sistema/control/costos.py` y `suite_evaluacion.py` |
 | **Trazabilidad end-to-end** | Eventos y decisiones con `correlation_id`, logs JSON y registro SQL | **`100 %`** trazado | **100 %** (`LOG_FORMATO=json` + `registro_decision`) | `src/sistema/control/observabilidad.py` y `auditoria.py` |
 
 ---

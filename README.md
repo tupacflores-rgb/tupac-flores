@@ -102,17 +102,17 @@ flowchart LR
 
 ## Qué corre en PC de planta vs. nube y por qué
 
-La partición entre **PC de planta** y **nube** (`src/sistema/router.py`) prioriza tiempo real (`< 30 s` en S1–S4), continuidad ante cortes de enlace/energía y presupuesto acotado (`$0,0901 USD` cada 1.000 notas):
+La partición entre **PC de planta** y **nube** (`src/sistema/router.py`) prioriza tiempo real (`< 30 s` en S1–S4), continuidad ante cortes de enlace/energía y presupuesto acotado (`$0,0956 USD` cada 1.000 notas):
 
 | Tarea | Dónde corre | Modelo / motor elegido | Escalamiento / fallback | Justificación medida |
 |---|---|---|---|---|
-| Transcripción | **PC de planta** (`asr`) | `faster-whisper-small` (`int8`, `2,0 CPU`) | Dos carriles (`seguridad` beam1 / `completa` beam5) | `99,0 %` acierto (102 voces) vs `83,3 %` en nube; S1–S4 exige `<30 s` sin enlace |
+| Transcripción | **PC de planta** (`asr`) | `faster-whisper-small` (`int8`, `2,0 CPU`) | Dos carriles (`seguridad` beam1 / `completa` beam5) | `99,0 %` acierto (102 voces) vs `66,7 %` en nube; S1–S4 exige `<30 s` sin enlace |
 | Alerta seguridad (S1–S4) | **PC de planta** (`agente`) | Léxico determinista (sin LLM) | Inmune a cortes y carga de LLM | `100 %` acierto, `0` falsas alarmas, `<1 ms` en texto (`4–5 s` nominal E2E) |
-| Extracción del parte | **PC de planta** (`agente`+`llm`) | Parser determinista → `qwen3.5:2b-q4_K_M` | Respaldo solo si el parser no extrae | `100 %` parser (`4,9 ms`) vs `53,0 %` (`27,9 s`) en LLM local o `62,5 %` nube |
-| Respuestas operador | **PC de planta** (`agente`) | Intérprete determinista (+ respaldo `llm`) | Confirma/corrige en tablet | `100 %` acierto en `0,2 ms` y `$0,00` |
+| Extracción del parte | **PC de planta** (`agente`+`llm`) | Parser determinista → `qwen3.5:2b-q4_K_M` | Respaldo solo si el parser no extrae | `100 %` parser (`6,4 ms`) vs `53,0 %` (`27,9 s`) en LLM local o `62,5 %` nube |
+| Respuestas operador | **PC de planta** (`agente`) | Intérprete determinista (+ respaldo `llm`) | Confirma/corrige en tablet | `100 %` acierto en `0,2 ms` y `$0,00` (vs `90,0 %` en nube) |
 | Búsqueda en manuales (RAG) | **PC de planta** (`emb`+`db`) | `multilingual-e5-small` + `pgvector` + BM25 (`RecuperadorHibrido`) | Solo léxico si `emb` no responde | `0` casos `Rev. C < D` (`71` preguntas); límites/stock vienen de API/YAML |
-| Análisis de escalados | **Nube con fallback local** | `gemini-3.5-flash-lite` (`v1/interactions`) + historial (`clasificador_historial.py`) | Escala a `gemini-3.5-flash`; fallback `determinista+rag` | Baja frecuencia (~12 % de notas); compactación RAG reduce **`57,0 %`** del contexto |
-| Visión de fotos | **Nube con fallback local** | `gemini-3.5-flash-lite` multimodal | Caché `sha256`; offline encola en `cola_sincronizacion` + heurística | El host `4 CPU / 8 GB` sin GPU no admite otro VLM en memoria |
+| Análisis de escalados | **Nube con fallback local** | `gemini-3.5-flash-lite` (`v1/interactions`) + historial (`clasificador_historial.py`) | Escala a `gemini-3.5-flash`; fallback `determinista+rag` | Baja frecuencia (~12 % de notas); `100 %` (`8/8`); compactación RAG reduce **`55,9 %`** del contexto |
+| Visión de fotos | **Nube con fallback local** | `gemini-3.5-flash-lite` multimodal | Caché `sha256`; offline encola en `cola_sincronizacion` + heurística | El host `4 CPU / 8 GB` sin GPU no admite otro VLM en memoria (`40,0 %` en 5 fotos reales sin fuga de título; daño grave reforzado con reglas locales y HITL) |
 | Cierres y certificación | **PC de planta** (`agente`) | Reglas contractuales unificadas (`certificacion.py`) | — | Validación exacta (`100 %` en `cierres_ejemplo.json`) y emisión `HAB-AAAA-NNNN` |
 
 ---
@@ -153,8 +153,8 @@ La partición entre **PC de planta** y **nube** (`src/sistema/router.py`) priori
 
 ### Mediciones de infraestructura y corrector oficial
 
-- **Hardware 4 CPU / 8 GB (`evaluacion/medicion_local.py`):** RAM total **4.206,2 MiB (4,11 GiB)** (`llm` 2.422,8 · `asr` 896,4 · `emb` 737,2 · `agente` 82,1 · `db` 67,7 MiB); `qwen3.5:2b-q4_K_M` **0,89 tok/s** generación / **36,85 tok/s** prompt; nota `asr` `completa` **4.213,3 ms** p50; arranque tras corte de luz **11,1 s**. Detalle: [docs/resultados/ejecucion_local_tp3.md](docs/resultados/ejecucion_local_tp3.md) y [docs/resultados/matriz_capacidades.md](docs/resultados/matriz_capacidades.md) *(nota: las filas de nube en `matriz_capacidades.md` son mediciones históricas del `2026-11-30` previas a las remediaciones de `matriz_capacidades.py` y deben regenerarse en vivo con `GOOGLE_API_KEY` activo)*.
-- **Presupuesto proyectado (1.000 notas, 120 órdenes, 40 % con foto):** **`$0,0901 USD`** en arquitectura híbrida (`$0,0000` degradado offline; `$0,4416 USD` todo-nube).
+- **Hardware 4 CPU / 8 GB (`evaluacion/medicion_local.py`):** RAM total **4.206,2 MiB (4,11 GiB)** (`llm` 2.422,8 · `asr` 896,4 · `emb` 737,2 · `agente` 82,1 · `db` 67,7 MiB); `qwen3.5:2b-q4_K_M` **0,89 tok/s** generación / **36,85 tok/s** prompt; nota `asr` `completa` **4.213,3 ms** p50; arranque tras corte de luz **11,1 s**. Detalle: [docs/resultados/ejecucion_local_tp3.md](docs/resultados/ejecucion_local_tp3.md) y [docs/resultados/matriz_capacidades.md](docs/resultados/matriz_capacidades.md) (medida en vivo el `2026-12-07` con Google Gemini, voces y fotos reales de la planta, `errores_api=0`).
+- **Presupuesto proyectado (1.000 notas, 120 órdenes, 40 % con foto):** **`$0,0956 USD`** en arquitectura híbrida (`$0,0000` degradado offline; `$0,4439 USD` todo-nube).
 - **Corrida oficial completa final (7 escenarios con `corregir.py` sobre `5bb78e4`, incluyendo `libre` 48 h, ejecutada sin `GOOGLE_API_KEY` en modo degradado local `determinista+rag`):**
   **`96,3 / 100 · APRUEBA`** (`89,58 / 93,0` puntos activos; **0 faltas eliminatorias**, **0 mensajes inválidos**, **0 errores en logs**; `A1=100%`, `A2=78%`, `A3=84%`, `A4a=100%`, `A4b=100%`, `B1=100%`, `B2=100%`, `D1=100%`, `D2=100%`, `E1=100%`, `E2=100%`, `E3=100%`, `F1=100%`, `F2=100%`, `F3=100%`, `G1=100%`; `G2` y `G3` figuran `inactivo` en `rubrica.yaml`).
   - Historial de entregas previas: TP1 `88,8 / 100`, TP2 (5 escenarios) `93,9 / 100`, TP3 (3 escenarios) `95,5 / 100`, Entrega Final `ca83211` `96,1 / 100`, pre-remediación `367929d` `96,3 / 100`.
