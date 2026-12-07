@@ -34,7 +34,7 @@ Trampas del corpus y cómo se manejan:
 
 - **Léxico:** BM25 sobre cuerpo + título (x3) con los filtros de vigencia y aplicabilidad.
 - **Denso:** `intfloat/multilingual-e5-small` (ONNX, MIT, revisión `614241f6…`, sha256 verificado en el build), servicio
-  `emb` con 0,5 CPU y 1 GB. Se usa como pide su model card: **`passage: ` al indexar y `query: ` al consultar**, mean
+  `emb` con 0,25 CPU y 1 GB. Se usa como pide su model card: **`passage: ` al indexar y `query: ` al consultar**, mean
   pooling, vectores normalizados y coseno. Los 701 fragmentos son 710 pasajes (los largos se parten por párrafos a
   ~1.400 caracteres, con el título delante y la misma cita). **Los embeddings de los pasajes se calculan en el build**
   y el servicio los carga en la tabla `fragmento_vec` de pgvector al arrancar, con los metadatos de equipo, fabricante,
@@ -66,7 +66,7 @@ Lectura:
 
 ## Tools (Anexo 1.3)
 
-`src/sistema/herramientas/`: seis tools de solo lectura (equipos, historial_sensores, historial_ordenes, inventario, catalogo_tareas, buscar_manuales, traducir_codigo), todas con entrada Pydantic `extra="forbid"` y `strict=True`
+`src/sistema/herramientas/`: siete tools de solo lectura (equipos, historial_sensores, historial_ordenes, inventario, catalogo_tareas, buscar_manuales, traducir_codigo), todas con entrada Pydantic `extra="forbid"` y `strict=True`
 (un argumento de más o un tipo equivocado se rechaza, no se corrige), timeout por intento, reintentos solo ante
 errores transitorios (red, 5xx, timeout) y un resultado uniforme `ResultadoTool` (`ok`, `datos` o `error`, `intentos`,
 `ms`). Una tool nunca lanza hacia el llamador. Tests en `tests/unit/test_herramientas.py`.
@@ -80,6 +80,6 @@ Verificada en V6 contra las tablas reales: ver [memoria.md](memoria.md). El diá
 nota, borrador e intento) vive en `dialogo` y `mensaje_nota` de Postgres y sobrevive a un reinicio, incluso a mitad de
 una pregunta de equipo o de una corrección.
 
-## Pendiente
+## Diseño de contexto
 
-- Context builder (diseño) para el análisis de la Entrega 2.
+- Context builder documentado en [context-builder.md](context-builder.md) e integrado en `src/sistema/workflow/grafo.py` y `src/sistema/router.py` (compactación de evidencia RAG e historial).

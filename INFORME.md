@@ -62,7 +62,7 @@ Una prueba informativa con 12 procesos sin límite en el host dio 45/50 y p99 19
 
 ## Modelos por tarea
 
-| Tarea | Modelo | Proveedor | Parámetros | Versión, revisión y digest | Dónde corre |
+| Tarea | Modelo | Proveedor | Parámetros | Versión, revisión y digest / Referencia | Dónde corre |
 |---|---|---|---:|---|---|
 | Transcripción (ASR) | faster-whisper `small`, int8 (CTranslate2) | OpenAI (modelo original) · conversión de SYSTRAN | 244 M (241,8 M en `model.bin`) ¹ | `Systran/faster-whisper-small` @ `536b0662…`; sha256 de `model.bin` `3e30592150…` verificado en el build; faster-whisper 1.1.0 | Local, contenedor `asr` |
 | Embeddings (RAG) | `intfloat/multilingual-e5-small`, ONNX | Microsoft (autor: intfloat) | 117,5 M ² | @ `614241f6…`; sha256 de `model.onnx` `ca456c06b3…` verificado; onnxruntime 1.20.1 | Local, contenedor `emb` |
@@ -70,8 +70,8 @@ Una prueba informativa con 12 procesos sin límite en el host dio 45/50 y p99 19
 | Extracción del parte | Parser determinista (sin modelo), orquestado como cadena LCEL de LangChain | — | — | `src/sistema/voz/`, `src/sistema/flujo.py` | Local |
 | Interpretación de respuestas del operador | Reglas (sin modelo) | — | — | `src/sistema/voz/respuestas.py` | Local |
 | Detección de seguridad y eventos | Reglas (sin modelo) | — | — | `src/sistema/deteccion/` | Local |
-| Análisis de escalados | `RouterModelos` (`gemini-3.5-flash-lite` → `gemini-3.5-flash`, fallback `determinista+rag`) + `RecuperadorHibrido` + `clasificador_historial.py` | Google Gemini (nube) + fallback local | Modelo de nube por `GOOGLE_API_KEY`; historial y reglas en planta | `src/sistema/router.py`, `src/sistema/workflow/analisis.py` | Híbrido: nube por `enlace:3128` con fallback automático en `agente` |
-| Análisis de fotos | `gemini-3.5-flash-lite` multimodal (nube) + `ClienteVision` opcional (`NVIDIA_VISION_URL`) + heurística local | Google Gemini / endpoint opcional | Modelo multimodal de nube; respaldo determinista sin enlace | `src/sistema/router.py`, `src/sistema/integraciones/vision.py` | Híbrido: caché `sha256` y reintento en `cola_sincronizacion` sin enlace |
+| Análisis de escalados | `RouterModelos` (`gemini-3.5-flash-lite` → `gemini-3.5-flash`, fallback `determinista+rag`) + `RecuperadorHibrido` + `clasificador_historial.py` | Google Gemini (nube) + fallback local | No publicado (nube) | API `v1/interactions`; referencia: https://ai.google.dev/gemini-api/docs/models y https://ai.google.dev/gemini-api/docs/pricing (`src/sistema/router.py`, `src/sistema/workflow/analisis.py`) | Híbrido: nube por `enlace:3128` con fallback automático en `agente` |
+| Análisis de fotos | `gemini-3.5-flash-lite` multimodal (nube) + `ClienteVision` opcional (`NVIDIA_VISION_URL`) + heurística local | Google Gemini / endpoint opcional | No publicado (nube) | API `v1/interactions`; referencia: https://ai.google.dev/gemini-api/docs/models (`src/sistema/router.py`, `src/sistema/integraciones/vision.py`) | Híbrido: caché `sha256` y reintento en `cola_sincronizacion` sin enlace |
 | Aprobación y cierre | Reglas Python puras + LangGraph HITL | — | — | `workflow/reglas.py`, `workflow/grafo.py` | Local; checkpoints en PostgreSQL |
 
 **Fuente de la cantidad de parámetros** (leída de la model card o de los metadatos del modelo, no de memoria):
@@ -122,8 +122,7 @@ La puerta original (RTF p99 ≤ 0,7) no se cumple con este modelo: el costo fijo
 El presupuesto por llamada es de 2.500 tokens y por nota de 12 pasos y 120 s (`control/presupuesto.py`); el consumo de cada
 nota (pasos, tokens, milisegundos, cortes) queda en la tabla `consumo`.
 
-**Entrega 1:** costo de nube USD 0. La Entrega 2 puede llamar al endpoint de visión cuando se configure; el costo y el
-modelo servido dependen de esa configuración y no están medidos ni fijados por el repositorio.
+**Costo de nube:** USD 0 en operación local / degradada sin enlace (incluidas las corridas oficiales de `corregir.py` sin `GOOGLE_API_KEY`). En arquitectura híbrida con Google Gemini activo (Entrega 3/Final), el costo estimado por tarea medida y proyección para 1.000 notas (**`$0,0901` USD**) figura en la sección «Entrega 3 · Mediciones consolidadas TP3» y en `docs/resultados/matriz_capacidades.md`.
 
 ## Entrega 2 · Workflow de órdenes
 
@@ -237,28 +236,12 @@ corridas finales del corrector el respaldo no se llamó ni una vez. Detalle en `
   está configurada; sin `NVIDIA_VISION_URL` ni API key (o ante fallo del endpoint), `_hay_dano_estructural_grave` aplica un
   respaldo determinista local sobre hallazgos, URLs de fotos y resumen para forzar `PendienteAprobacion` ante daño estructural.
 - **Códigos de falla del fabricante → F01–F10:** la tabla `MBP-4 §6.1` se **extrae del corpus indexado** (no está escrita a mano) y la tool `traducir_codigo` (solo lectura, Pydantic estricto, también por MCP) traduce `TX-T07`↔`F09` con sus citas (MBP-4 §6.1/§6.x y el manual vigente). Un código del manual sin correspondencia en la tabla (p. ej. `TX-T09`) se informa sin inventar una.
-- **Suite completa sobre `f819584`:** sobre `f819584` solo se midió la corrida parcial de 4 escenarios (94,9 / 100); queda
-  pendiente ejecutar la suite completa de 7 escenarios si se quiere re-medir el estado entero.
-- **Evaluación contra `/api/verdad`:** `evaluacion/verdad.py` lo lee y reporta aciertos por campo, preguntas y falsos positivos/negativos (`docs/resultados/verdad.md`, sobre la corrida de control: 13 notas, muestra chica); además del corrector oficial y `evaluacion/extraccion.py`.
+- **Suite completa de 7 escenarios:** ejecutada y documentada en la sección §5.6 (verificación oficial final).
+- **Mediciones de nube en `docs/resultados/matriz_capacidades.md`:** las filas de Gemini corresponden a la corrida histórica del `2026-11-30` (previa a la remediación de fuga de `titulo` en visión y etiquetas `F02–F07`) y requieren regeneración en vivo con `GOOGLE_API_KEY` activo.
+- **Evaluación contra `/api/verdad`:** `evaluacion/verdad.py` lo lee y reporta aciertos por campo, preguntas y falsos positivos/negativos (`docs/resultados/verdad.md`, y en la suite unificada sobre los 7 escenarios / 85 notas).
 - **Respaldo con LLM:** medido solo sobre 30 casos generados (53 % de valor exacto) y sin ejercitarse en el corrector.
 - **WER de `small` contra `turbo`:** solo se midió `small` (102 audios).
 - **Repositorio:** `tupacflores-rgb/tupac-flores` (D11), sincronizado en `origin/main`.
-
-## Conclusión: por qué estos modelos
-
-Se eligió **lo más chico que cumple, todo local**, por tres razones que vienen de las restricciones y de lo medido:
-
-1. **La planta no tiene GPU, 4 CPU y 8 GB, y el enlace puede caerse horas.** Por eso nada depende de la nube y los tres modelos
-   corren en CPU dentro de la cuota: `small` en int8 transcribe en ~4 s fijos más ~0,13 s por segundo de audio y deja la
-   alerta de seguridad en 4–5 s en el caso normal (la rúbrica pide menos de 30); `multilingual-e5-small` (118 M, ONNX) cabe en
-   0,25 CPU y busca en ~35 ms; y el LLM de respaldo es `qwen3.5:2b` en Q4_K_M porque midiéndolo con la cuota real fue tan
-   exacto como Q8_0 (53 % contra 49 %), más rápido (p95 50 s contra 74 s) y con menos memoria.
-2. **Las decisiones que importan son de código, no de un modelo.** La alerta de seguridad, los eventos, las unidades y los
-   límites se deciden con reglas reproducibles; el LLM solo propone filas cuando el parser no entiende y todo lo que propone se
-   valida y lo confirma una persona. Eso es lo que sostuvo 88,8 en cuatro corridas sin que el LLM interviniera.
-3. **Lo que no se pudo medir bien quedó dicho:** el LLM acierta ~53 % del valor exacto sobre notas deformadas (por eso es solo
-   respaldo), el ASR depende de audios que cambian entre corridas, y dos puertas internas (latencia p99 y p95 del LLM) no se
-   cumplen con holgura.
 
 ---
 
@@ -279,7 +262,7 @@ Se eligió **lo más chico que cumple, todo local**, por tres razones que vienen
 
 ### Mediciones consolidadas TP3
 
-- **Matriz de capacidades (7 tareas, ver [docs/resultados/matriz_capacidades.md](docs/resultados/matriz_capacidades.md)):** `faster-whisper-small` 99,0 % (102 audios) vs `gemini-3.5-flash-lite` ASR 83,3 %; parser determinista 100 %, intérprete determinista 100 %, alerta S1–S4 100 % (<1 ms), análisis local `determinista+rag` 100 % / nube `gemini-3.5-flash-lite` 100 % (p50 `1,09 s`, `$0,000566`/llamada) / `gemini-3.5-flash` 100 % (p50 `7,27 s`, `$0,001252`/llamada), visión `gemini-3.5-flash-lite` 100 % (p50 `1,17 s`, `$0,000460`/llamada), cierres 100 %.
+- **Matriz de capacidades (7 tareas, ver [docs/resultados/matriz_capacidades.md](docs/resultados/matriz_capacidades.md)):** `faster-whisper-small` 99,0 % (102 audios) vs `gemini-3.5-flash-lite` ASR 83,3 %; parser determinista 100 %, intérprete determinista 100 %, alerta S1–S4 100 % (<1 ms), análisis local `determinista+rag` 100 % / nube `gemini-3.5-flash-lite` 100 % (p50 `1,09 s`, `$0,000566`/llamada) / `gemini-3.5-flash` 100 % (p50 `7,27 s`, `$0,001252`/llamada), visión `gemini-3.5-flash-lite` 100 % (p50 `1,17 s`, `$0,000460`/llamada), cierres 100 %. *(Nota: las filas de nube corresponden a la corrida histórica del `2026-11-30` previa a las correcciones de `matriz_capacidades.py` y deben regenerarse en vivo con `GOOGLE_API_KEY`.)*
 - **Ejecución local dentro de 4 CPU / 8 GB sin GPU (ver [docs/resultados/ejecucion_local_tp3.md](docs/resultados/ejecucion_local_tp3.md)):** RAM total medida **4.206,2 MiB (4,11 GiB)** (`llm` 2.422,8 · `asr` 896,4 · `emb` 737,2 · `agente` 82,1 · `db` 67,7 MiB); `qwen3.5:2b-q4_K_M` **0,89 tok/s** generación y **36,85 tok/s** prompt eval; nota ASR `completa` **4.213,3 ms** p50; arranque tras corte de luz (`kill` → `start` → primer latido) **11,1 s**.
 - **Costos y optimización (`src/sistema/control/costos.py`):** compactación RAG reduce **`57,0 %`** del contexto previo a la nube; caché LRU+TTL evita recomputar fotos (`sha256`) y análisis repetidos; presupuesto estimado para **1.000 notas (120 órdenes, 40 % con foto)** = **`$0,0901` USD** (`$0,0000` por nota, `$0,000751` por orden), frente a `$0,4416` USD todo-nube y **`$0,0000` USD** en degradación sin enlace.
 - **Verificación oficial TP3 (`tormenta-perfecta`, `fuga-sin-enlace`, `sin-luz`):** **`95,5 / 100 · APRUEBA`**, **0 eliminatorias**, **0 mensajes inválidos** (`E1=100%`, `E2=100%`, `E3=100%`, `F1=100%`, `F2=100%`, `F3=100%`, `B1=100%`, `B2=100%`, `D1=100%`, `D2=100%`, `G1=100%`).
@@ -304,11 +287,22 @@ Se eligió **lo más chico que cumple, todo local**, por tres razones que vienen
 - **Versionado explícito (`src/sistema/versionado.py`):** prompts (`extraccion_parte`, `vision_foto`, `analisis_escalado`) con versión semántica y hash `sha256` + tabla de modelos activos, consultables vía `python -m sistema.control.auditoria --versiones`.
 - **Clasificador de historial (`src/sistema/conocimiento/clasificador_historial.py`) y suite única (`evaluacion/suite_evaluacion.py`):**
   - Modo completo sobre datos reales ([docs/resultados/suite_evaluacion.md](docs/resultados/suite_evaluacion.md)): `tareas_tp3.json` **100,0 %** (`36/36`), `ordenes.json` vs `historial_verdad.json` (`243` órdenes) **99,6 %** (**`99,2 %`** en modo ciego y **`99,2 %`** sobre las órdenes sin `codigo_falla`), `cierres_ejemplo.json` **100,0 %** (`12/12`), RAG `retrieval.json` `MRR=0,6790 / hit@5=85,9 % / Rev. C<D=0`, seguridad `100,0 %` (`10/10`), `/api/verdad` (`Tupac-Flores-cierre-auditoria`, 7 escenarios, 85 notas) **99,4 %** fila y valor (`5,52 s` alerta p50/máx, `FN=0`, `FP=0`), costo proyectado **`$0,0901 USD`** cada 1.000 notas (`$0,0000` offline).
-  - Modo reducido en GitHub Actions (`.github/workflows/ci.yml`): `ruff check .`, `ruff format --check src tests evaluacion asr emb`, `pytest` completo y `python evaluacion/suite_evaluacion.py --reducida --umbral-minimo 0.90` (**100,0 %**, `59/59`, `10/10` casos de seguridad, `APRUEBA`).
+  - Modo reducido en GitHub Actions (`.github/workflows/ci.yml`): job `calidad-y-evaluacion` (`ruff check .`, `ruff format --check src tests evaluacion asr emb`, `mypy src`, `bandit`, `detect-secrets`, `pip-audit`, `pytest` unit/infra/contrato y `python evaluacion/suite_evaluacion.py --reducida --umbral-minimo 0.90`: **100,0 %**, `59/59`, `10/10` casos de seguridad, `APRUEBA`) y job `integracion-postgres` (`pytest -m integracion tests/integracion/test_base_real.py` contra PostgreSQL 16 + `pgvector`).
 
 ### 5.5 Salida a producción (`docs/produccion.md`)
 - Documenta los SLOs y SLIs medidos (`< 30 s` alerta S1–S4, `100 %` degradación sin enlace, `11,1 s` arranque tras corte de luz, `0` incidentes en `ataque`, `4,11 GiB` RAM, `$0,0901 USD`/1.000 notas), plan de despliegue escalonado con verificaciones post-deploy y plan de rollback preservando los volúmenes `db-datos`, `agente-journal`, `agente-fotos` y el drenaje de `cola_sincronizacion`.
 
 ### 5.6 Verificación oficial final (7 escenarios completos)
-- Corrida completa de `corregir.py` tras remediaciones de auditoría (`367929d`, `Tupac-Flores-cierre-auditoria`: `martes-tranquilo`, `tormenta-perfecta`, `fuga-sin-enlace`, `sin-luz`, `contratista`, `ataque` y `libre` 48 h): **`96,3 / 100 · APRUEBA`** (`89,57 / 93,0` puntos activos; **0 faltas eliminatorias**, **0 mensajes inválidos**).
+- Corrida completa de `corregir.py` tras remediaciones de auditoría (`367929d`, `Tupac-Flores-cierre-auditoria`: `martes-tranquilo`, `tormenta-perfecta`, `fuga-sin-enlace`, `sin-luz`, `contratista`, `ataque` y `libre` 48 h; ejecutada sin `GOOGLE_API_KEY` en modo degradado local `determinista+rag`): **`96,3 / 100 · APRUEBA`** (`89,57 / 93,0` puntos activos; **0 faltas eliminatorias**, **0 mensajes inválidos**).
 - Criterios: `A1=100%`, `A2=79%` (`7,87/10`), `A3=84%` (`6,76/8`), `A4a=100%`, `A4b=100%`, `B1=99%` (`9,94/10`), `B2=100%`, `D1=100%`, `D2=100%`, `E1=100%`, `E2=100%`, `E3=100%`, `F1=100%`, `F2=100%`, `F3=100%`, `G1=100%` (`G2` y `G3` inactivos en la rúbrica oficial). Corrida previa en `entrega-4` (`ca83211`): `96,1 / 100`.
+
+---
+
+## Conclusión: por qué estos modelos
+
+Se eligió una **arquitectura híbrida (núcleo local acotado + nube selectiva con degradación controlada)** por cuatro razones derivadas de las restricciones de planta y de lo medido:
+
+1. **La planta no tiene GPU, cuenta con 4 CPU / 8 GB y sufre cortes prolongados de enlace y energía.** Por eso el camino crítico de tiempo real y continuidad corre 100 % local dentro de la cuota (4,11 GiB medidos sobre 7,5 GiB límite): `faster-whisper-small` int8 transcribe en ~4,2 s p50 y sostiene la alerta `S1–S4` en 4–5 s nominales (`p99 = 18,8 s` bajo saturación extrema, siempre por debajo de los 30 s de la rúbrica); `intfloat/multilingual-e5-small` (ONNX, 117,5 M) opera en `0,25 CPU` con búsqueda en ~35 ms y 0 apariciones de `Rev. C` antes que `Rev. D`; y `qwen3.5:2b-q4_K_M` se eligió como respaldo local porque bajo `0,75 CPU` igualó/superó a `Q8_0` (53 % vs. 49 %), con menor latencia (`p95` 50 s vs. 74 s) y menor RAM pico (2,3 GiB).
+2. **La nube se reserva únicamente para tareas infrecuentes y de mayor complejidad (análisis de escalados y visión de fotos).** Usar `gemini-3.5-flash-lite` como primario con escalamiento a `gemini-3.5-flash` solo ante `confianza='baja'`, sumado a la compactación RAG (57,0 % menos caracteres) y caché LRU+TTL (`sha256`), acota el presupuesto proyectado a **`$0,0901` USD cada 1.000 notas** (`$0,0000` en degradación sin enlace), con fallback inmediato a `determinista+rag` y cola FIFO persistida (`cola_sincronizacion`) cuando el enlace cae o el `CircuitBreaker` se abre.
+3. **Las decisiones de seguridad, aprobación y certificación son deterministas (código, no modelo).** Las alertas `S1–S4`, los límites de `/api/planta`, las 5 reglas de aprobación, la ausencia de tools de escritura/aprobación y la validación contractual (`CT-SVP-2025`) impiden alucinaciones o inyecciones (`0` faltas eliminatorias en todos los escenarios, incluido `ataque`).
+4. **Limitaciones declaradas con transparencia:** `qwen3.5:2b-q4_K_M` solo actúa como respaldo con confirmación humana; la puerta interna D18 (`15 s`) no se cumple en p99 saturado (`18,8 s`), aunque cumple con holgura el límite de la rúbrica (`30 s`); y las métricas de nube en `matriz_capacidades.md` llevan aviso de regeneración en vivo con `GOOGLE_API_KEY`.

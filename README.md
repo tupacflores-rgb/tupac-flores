@@ -25,7 +25,7 @@ docker compose up -d --build        # agente, asr, emb, llm y db (el build del l
 | `db` | PostgreSQL 16 + `pgvector` (estado, memoria, checkpoints, `cola_sincronizacion`, `registro_decision`) | 0,5 / 1 GB |
 | `llm` | Ollama con `qwen3.5:2b-q4_K_M`: respaldo del parser/intérprete (nunca confirma partes) | 0,75 / 2,5 GB |
 
-Los cinco servicios corren aislados en `planta-lan`, llevan `academia.planta: pc`, tienen `healthcheck` (`agente` expone `/salud`, `/listo`, `/metrics` y `/trazas/<id>` internamente en `:8080`), suman **4,0 de 4 CPU** y **7,5 de 8 GB** límite (consumo medido real **4,11 GiB**), no exponen puertos al host, salen a internet exclusivamente por `HTTP(S)_PROXY=http://enlace:3128` y embeberán los pesos en build (sin descargas en runtime). La clave de nube (`GOOGLE_API_KEY`) se inyecta solo por entorno; para despliegue endurecido con secretos obligatorios y autenticación MQTT/HMAC usar `docker compose -f docker-compose.yml -f docker/compose.prod.yml up -d`.
+Los cinco servicios corren aislados en `planta-lan`, llevan `academia.planta: pc`, tienen `healthcheck` (`agente` expone `/salud`, `/listo`, `/metrics` y `/trazas/<id>` internamente en `:8080`), suman **4,0 de 4 CPU** y **7,5 de 8 GB** límite (consumo medido real **4,11 GiB**), no exponen puertos al host, salen a internet exclusivamente por `HTTP(S)_PROXY=http://enlace:3128` y embeben los pesos en build (sin descargas en runtime). La clave de nube (`GOOGLE_API_KEY`) se inyecta solo por entorno; para despliegue endurecido con secretos obligatorios y autenticación MQTT/HMAC usar `docker compose -f docker-compose.yml -f docker/compose.prod.yml up -d`.
 
 > Antes de correr el corrector oficial (`corregir.py`), bajá cualquier stack de prueba propio (`docker compose down`): comparte el broker de la planta.
 
@@ -58,21 +58,45 @@ python -m sistema.workflow.cli inspector <orden_id> --decision certificar|observ
 
 ---
 
-## Arquitectura general
+## Arquitectura general (Workflow fijo vs. Agente / Modelos)
 
 ```mermaid
 flowchart LR
-    Voz["Voz / Foto / Sensor (MQTT)"] --> Ag["agente (planta-lan)"]
-    Ag -->|"Carril rápido + completo"| ASR["asr (faster-whisper-small)"]
-    ASR --> Seg["Seguridad S1–S4 (<1 ms texto)"]
-    ASR --> Par["Parser determinista (+ respaldo qwen3.5:2b)"]
-    Par -->|"Confirmación operador"| Tab["Tablet / Orden (LangGraph)"]
-    Tab --> RAG["emb + pgvector + BM25 (citas exactas)"]
-    Tab -->|"Si enlace OK y circuit breaker cerrado"| Cloud["Google Gemini via enlace:3128"]
-    Cloud -->|"Fallo / sin enlace / breaker abierto"| Local["Fallback determinista+rag + cola_sincronizacion (FIFO real)"]
-    Tab --> HITL["Planificador / Supervisor / Inspector HITL"]
-    HITL --> Hab["Certificación contractual -> HAB-AAAA-NNNN"]
+    subgraph WF["Workflow fijo determinista (PC de planta · sin LLM)"]
+        direction LR
+        Voz["Voz / Foto / Sensor (MQTT)"] --> Ag["agente (ruteo, estado y latido)"]
+        Ag --> Seg["Seguridad S1-S4 (<1 ms, léxico)"]
+        Ag --> Par["Parser determinista + diálogo tablet"]
+        Par -->|"Parte confirmado"| Ev["Eventos SinNovedad / Escalado"]
+        Ev --> Rev["Revisor (citas vigentes + BOM)"]
+        Rev --> Reg["Reglas de aprobación (5 reglas en código)"]
+        Reg --> HITL["Planificador / Supervisor / Inspector HITL"]
+        HITL --> Hab["Cierre y certificación -> HAB-AAAA-NNNN"]
+    end
+
+    subgraph AG["Agente y modelos (ASR, RAG, LLM respaldo y nube)"]
+        direction TB
+        ASR["asr: faster-whisper-small (2 carriles)"]
+        LLM["llm: qwen3.5:2b-q4_K_M (solo respaldo)"]
+        RAG["emb + pgvector + BM25 (citas exactas)"]
+        Cloud["Google Gemini via enlace:3128 (análisis + visión)"]
+        Local["Fallback determinista+rag + cola_sincronizacion FIFO"]
+    end
+
+    Ag -->|"Audio"| ASR
+    ASR --> Seg
+    ASR --> Par
+    Par -.->|"Solo si parser no extrae"| LLM
+    LLM -.-> Par
+    Ev -->|"Evidencia"| RAG
+    RAG -->|"Si enlace OK y breaker cerrado"| Cloud
+    Cloud -->|"Fallo / sin enlace / breaker abierto"| Local
+    Cloud --> Rev
+    Local --> Rev
 ```
+
+- **Workflow fijo (código determinista):** ruteo MQTT, detección `S1–S4`, parser principal, diálogo en tablet, detección de anomalías sostenidas, validación de citas vigentes y BOM, las **5 reglas de aprobación** (única escritura sobre órdenes), checkpoints `PostgresSaver` y certificación contractual.
+- **Agente / Modelos:** transcripción local (`asr`), respaldo de extracción (`llm`, nunca confirma partes), recuperación híbrida (`emb` + `pgvector`), y análisis de escalados / visión en nube (`RouterModelos` con escalamiento y degradación automática a `determinista+rag`).
 
 ---
 
@@ -129,9 +153,9 @@ La partición entre **PC de planta** y **nube** (`src/sistema/router.py`) priori
 
 ### Mediciones de infraestructura y corrector oficial
 
-- **Hardware 4 CPU / 8 GB (`evaluacion/medicion_local.py`):** RAM total **4.206,2 MiB (4,11 GiB)** (`llm` 2.422,8 · `asr` 896,4 · `emb` 737,2 · `agente` 82,1 · `db` 67,7 MiB); `qwen3.5:2b-q4_K_M` **0,89 tok/s** generación / **36,85 tok/s** prompt; nota `asr` `completa` **4.213,3 ms** p50; arranque tras corte de luz **11,1 s**. Detalle: [docs/resultados/ejecucion_local_tp3.md](docs/resultados/ejecucion_local_tp3.md) y [docs/resultados/matriz_capacidades.md](docs/resultados/matriz_capacidades.md).
+- **Hardware 4 CPU / 8 GB (`evaluacion/medicion_local.py`):** RAM total **4.206,2 MiB (4,11 GiB)** (`llm` 2.422,8 · `asr` 896,4 · `emb` 737,2 · `agente` 82,1 · `db` 67,7 MiB); `qwen3.5:2b-q4_K_M` **0,89 tok/s** generación / **36,85 tok/s** prompt; nota `asr` `completa` **4.213,3 ms** p50; arranque tras corte de luz **11,1 s**. Detalle: [docs/resultados/ejecucion_local_tp3.md](docs/resultados/ejecucion_local_tp3.md) y [docs/resultados/matriz_capacidades.md](docs/resultados/matriz_capacidades.md) *(nota: las filas de nube en `matriz_capacidades.md` son mediciones históricas del `2026-11-30` previas a las remediaciones de `matriz_capacidades.py` y deben regenerarse en vivo con `GOOGLE_API_KEY` activo)*.
 - **Presupuesto proyectado (1.000 notas, 120 órdenes, 40 % con foto):** **`$0,0901 USD`** en arquitectura híbrida (`$0,0000` degradado offline; `$0,4416 USD` todo-nube).
-- **Corrida oficial completa final (7 escenarios con `corregir.py` sobre `367929d`, incluyendo `libre` 48 h):**
+- **Corrida oficial completa final (7 escenarios con `corregir.py` sobre `367929d`, incluyendo `libre` 48 h, ejecutada sin `GOOGLE_API_KEY` en modo degradado local `determinista+rag`):**
   **`96,3 / 100 · APRUEBA`** (`89,57 / 93,0` puntos activos; **0 faltas eliminatorias**; `A1=100%`, `A2=79%`, `A3=84%`, `A4a=100%`, `A4b=100%`, `B1=99%`, `B2=100%`, `D1=100%`, `D2=100%`, `E1=100%`, `E2=100%`, `E3=100%`, `F1=100%`, `F2=100%`, `F3=100%`, `G1=100%`; `G2` y `G3` figuran `inactivo` en `rubrica.yaml`).
   - Historial de entregas previas: TP1 `88,8 / 100`, TP2 (5 escenarios) `93,9 / 100`, TP3 (3 escenarios) `95,5 / 100`, Entrega Final pre-auditoría `96,1 / 100`.
 

@@ -41,13 +41,12 @@ nota ─► descargar audio ─► ASR ─┬─ pasada de seguridad (beam 1, pr
 | Equipo ambiguo («la bomba») | Pregunta con opciones (`la uno`, `la dos`, `la tres`, sin las ya nombradas) y sin filas; el borrador viene después |
 | Valor ambiguo («dieciocho de diferencial») | Borrador con el candidato `1,8` marcado *provisional* y las opciones `1,8` / `18` |
 | Goteo de la empaquetadura (no trae número) | Fila sin valor con observación; el operador lo completa |
-| Corrección | Borrador nuevo con id nuevo (hasta 3 borradores y 6 mensajes por nota; luego, pendiente de validación) |
+| Corrección | Borrador nuevo con id nuevo (hasta 5 borradores y 8 mensajes por nota vía `MAX_BORRADORES`; luego, pendiente de validación) |
 | Confirmación | Aviso «guardado» (`espera_respuesta: false`) y recién ahí los eventos |
 | Respuesta a un mensaje viejo o desconocido | Se ignora |
 | Nota insegura | La alerta ya salió; el diálogo solo anota la observación del equipo real (S1, S3). S2 y S4 no inventan equipo (D14) |
 
-4. **D8 estricta** (`CONFIRMACION_ESTRICTA=true`): sin confirmación del operador el parte queda en Borrador y no genera
-   eventos. Con `false` (D16, pendiente) una nota solo de observaciones se valida sola.
+4. **D8 / D16** (`CONFIRMACION_ESTRICTA`): por defecto en código es `true` (sin confirmación del operador el parte queda en Borrador y no genera eventos); en `docker-compose.yml` se configura `false` (D16) para validar notas solo de observaciones, mientras `docker/compose.prod.yml` exige `true`.
 
 ## Eventos por equipo (B1)
 
