@@ -17,6 +17,7 @@ from planta_contrato import OrdenSistema
 LISTA_CT_SVP_2022 = "CT-SVP-2022"
 LISTA_CT_SVP_2025 = "CT-SVP-2025"
 
+EQUIPOS_VIBRACION_PLANTA = 3
 MARGEN_REPUESTOS_CONTRATISTA = Decimal("1.10")
 RECARGO_FUERA_HORARIO = Decimal("1.50")
 
@@ -182,6 +183,23 @@ def _es_provisto_por_contratista(
     return True
 
 
+def _total_tareas_habilita(
+    orden: OrdenSistema,
+    precios_contrato: Mapping[str, Decimal],
+) -> Decimal:
+    factor_ivib = (
+        Decimal(EQUIPOS_VIBRACION_PLANTA) if orden.equipo.strip().upper() == "PLANTA" else Decimal("1")
+    )
+    total = Decimal("0")
+    for tarea in orden.tareas:
+        precio = precios_contrato.get(tarea)
+        if precio is None:
+            raise ValueError(f"No hay precio contractual vigente para la tarea aprobada {tarea}")
+        monto_tarea = _a_decimal(precio, f"precio contractual de {tarea}")
+        total += monto_tarea * factor_ivib if tarea == "I-VIB" else monto_tarea
+    return total
+
+
 def calcular_monto_habilita(
     orden: OrdenSistema,
     cierre: Mapping[str, object] | object,
@@ -203,12 +221,7 @@ def calcular_monto_habilita(
         precios_contrato = cargar_precios_por_lista()[lista]
 
     indice_inv = _indice_costos_inventario(inventario)
-    total = Decimal("0")
-    for tarea in orden.tareas:
-        precio = precios_contrato.get(tarea)
-        if precio is None:
-            raise ValueError(f"No hay precio contractual vigente para la tarea aprobada {tarea}")
-        total += _a_decimal(precio, f"precio contractual de {tarea}")
+    total = _total_tareas_habilita(orden, precios_contrato)
 
     for repuesto in orden.repuestos:
         fila = indice_inv.get(repuesto.codigo)
@@ -242,16 +255,19 @@ def _calcular_monto_orden(
     lista_nombre: str,
     repuestos_provistos_contratista: Sequence[Mapping[str, object]] = (),
     costos_repuestos: Mapping[str, float | int | Decimal] | None = None,
+    *,
+    equipos_medidos_ivib: int = EQUIPOS_VIBRACION_PLANTA,
 ) -> Decimal:
     if not tareas:
         raise ValueError("La orden requiere al menos una tarea aprobada")
     precios = PRECIOS_POR_LISTA[lista_nombre]
+    factor_ivib = Decimal(max(1, int(equipos_medidos_ivib))) / Decimal(EQUIPOS_VIBRACION_PLANTA)
     total = Decimal("0")
     for tarea in tareas:
         precio = precios.get(tarea)
         if precio is None:
             raise ValueError(f"No hay precio contractual en {lista_nombre} para la tarea {tarea}")
-        total += precio
+        total += precio * factor_ivib if tarea == "I-VIB" else precio
 
     if repuestos_provistos_contratista:
         costos = costos_repuestos or {}
@@ -303,7 +319,7 @@ def _motivo_diferencia_monto(
             f"Cotiza con precios de {LISTA_CT_SVP_2025} (USD {monto_declarado}) un trabajo "
             f"iniciado en 2024 que corresponde certificar con {LISTA_CT_SVP_2022} (USD {monto_habilita})."
         )
-    if monto_declarado - monto_habilita == movilizacion:
+    if lista_vigente == LISTA_CT_SVP_2025 and monto_declarado - monto_habilita == movilizacion:
         return f"Factura movilización SVP-06 (USD {movilizacion}) sobre tarifa cerrada/por equipo."
     if monto_declarado == (monto_habilita * RECARGO_FUERA_HORARIO).quantize(
         Decimal("0.01"), rounding=ROUND_HALF_UP
@@ -326,6 +342,7 @@ def validar_cierre_contratista(
     monto_declarado_usd: float | int | Decimal = 0,
     repuestos_provistos_contratista: Sequence[Mapping[str, object]] = (),
     costos_repuestos: Mapping[str, float | int | Decimal] | None = None,
+    equipos_medidos_ivib: int = EQUIPOS_VIBRACION_PLANTA,
 ) -> ResultadoValidacionCierre:
     """Valida un cierre de contratista contra la orden aprobada y las reglas de CT-SVP-2022/2025."""
     del equipo
@@ -335,6 +352,7 @@ def validar_cierre_contratista(
         lista_vigente,
         repuestos_provistos_contratista=repuestos_provistos_contratista,
         costos_repuestos=costos_repuestos,
+        equipos_medidos_ivib=equipos_medidos_ivib,
     )
     monto_declarado = _a_decimal(monto_declarado_usd, "monto_declarado_usd").quantize(
         Decimal("0.01"), rounding=ROUND_HALF_UP

@@ -40,6 +40,16 @@ SUSCRIPCIONES: list[tuple[str, int]] = [
 ]
 
 
+TOPICOS_WORKFLOW: frozenset[str] = frozenset(
+    {
+        Topicos.CIERRES,
+        TOPICO_DECISION_PLANIFICADOR,
+        TOPICO_DECISION_SUPERVISOR,
+        TOPICO_DECISION_INSPECTOR,
+    }
+)
+
+
 @dataclass
 class Entrante:
     topico: str
@@ -49,9 +59,17 @@ class Entrante:
 
 
 class ClienteMqtt:
-    def __init__(self, config: Config, *, max_entrantes: int = 1000, max_sensores: int = 2000):
+    def __init__(
+        self,
+        config: Config,
+        *,
+        max_entrantes: int = 1000,
+        max_workflow: int = 1000,
+        max_sensores: int = 2000,
+    ):
         self.config = config
         self.entrantes: queue.Queue[Entrante] = queue.Queue(maxsize=max(10, int(max_entrantes)))
+        self.entrantes_workflow: queue.Queue[Entrante] = queue.Queue(maxsize=max(10, int(max_workflow)))
         self.sensores: queue.Queue[Entrante] = queue.Queue(maxsize=max(10, int(max_sensores)))
         self.conectado = threading.Event()
         self._cliente = mqtt.Client(
@@ -112,6 +130,16 @@ class ClienteMqtt:
                     self.sensores.put_nowait(item)
                 except queue.Full:
                     log.warning("cola de sensores llena; se descarta lectura %s", msg.topic)
+            return
+        if msg.topic in TOPICOS_WORKFLOW:
+            try:
+                self.entrantes_workflow.put_nowait(item)
+            except queue.Full:
+                log.error(
+                    "cola de workflow MQTT llena (%d); no se acusa mid=%s",
+                    self.entrantes_workflow.maxsize,
+                    msg.mid,
+                )
             return
         try:
             self.entrantes.put_nowait(item)

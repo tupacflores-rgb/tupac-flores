@@ -41,6 +41,7 @@ class Config:
     mqtt_tls: bool = False
     mqtt_ca_certs: str = ""
     max_reintentos_mqtt: int = 3
+    max_reintentos_workflow_no_listo: int = 20
     planta_url: str = "http://sim:8100"
 
     # Servicios propios.
@@ -97,6 +98,7 @@ class Config:
     http_host: str = "127.0.0.1"
     http_puerto: int = 8080
     hitl_hmac_secret: str = ""
+    hitl_ventana_s: int = 300
 
     @classmethod
     def desde_entorno(cls, env: dict[str, str] | None = None) -> Config:
@@ -113,6 +115,9 @@ class Config:
             mqtt_tls=_bool(e.get("MQTT_TLS"), d.mqtt_tls),
             mqtt_ca_certs=e.get("MQTT_CA_CERTS", d.mqtt_ca_certs).strip(),
             max_reintentos_mqtt=int(e.get("MAX_REINTENTOS_MQTT", d.max_reintentos_mqtt)),
+            max_reintentos_workflow_no_listo=int(
+                e.get("MAX_REINTENTOS_WORKFLOW_NO_LISTO", d.max_reintentos_workflow_no_listo)
+            ),
             planta_url=e.get("PLANTA_URL", d.planta_url).rstrip("/"),
             database_url=e.get("DATABASE_URL", d.database_url),
             asr_url=e.get("ASR_URL", d.asr_url).rstrip("/"),
@@ -145,4 +150,5 @@ class Config:
             http_host=e.get("AGENTE_HTTP_HOST", d.http_host).strip() or d.http_host,
             http_puerto=int(e.get("AGENTE_HTTP_PUERTO", d.http_puerto)),
             hitl_hmac_secret=e.get("HITL_HMAC_SECRET", d.hitl_hmac_secret).strip(),
+            hitl_ventana_s=int(e.get("HITL_VENTANA_S", d.hitl_ventana_s)),
         )

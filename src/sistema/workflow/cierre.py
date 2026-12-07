@@ -66,7 +66,7 @@ def _extraer_cierre(
                 cantidad=_cantidad_cierre_antes_de(texto, inicio),
             )
 
-    for match in re.finditer(r"\b([A-Z0-9]{2,4}(?:-[A-Z0-9]+){2,})\b", transcripcion, re.IGNORECASE):
+    for match in re.finditer(r"\b([a-z0-9]{2,4}(?:-[a-z0-9]+){2,})\b", texto):
         codigo = match.group(1).upper()
         prefijo = codigo.split("-", maxsplit=1)[0]
         if prefijo not in {"OT", "EV", "T", "I"} and codigo not in tareas_reportadas:

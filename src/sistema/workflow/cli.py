@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import sys
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import paho.mqtt.publish as mqtt_publish
@@ -50,10 +52,23 @@ def construir_mensaje_decision(
     if contrato is None:
         raise ValueError(f"Rol desconocido: {rol!r}. Roles válidos: {', '.join(_CONTRATOS_POR_ROL)}")
     topico, modelo_cls = contrato
-    firma = (
-        firmar_decision(orden_id, decision, aprobador, hmac_secret) if (hmac_secret and aprobador) else None
+    ts: str | None = None
+    nonce: str | None = None
+    firma: str | None = None
+    if hmac_secret:
+        if not aprobador:
+            raise ValueError("Con HITL_HMAC_SECRET activo es obligatorio indicar --aprobador")
+        ts = datetime.now(UTC).isoformat()
+        nonce = secrets.token_hex(12)
+        firma = firmar_decision(orden_id, decision, aprobador, hmac_secret, rol=rol, ts=ts, nonce=nonce)
+    modelo = modelo_cls(
+        orden_id=orden_id,
+        decision=decision,
+        aprobador=aprobador,
+        ts=ts,
+        nonce=nonce,
+        firma=firma,
     )
-    modelo = modelo_cls(orden_id=orden_id, decision=decision, aprobador=aprobador, firma=firma)
     return topico, modelo.model_dump_json(exclude_none=True)
 
 

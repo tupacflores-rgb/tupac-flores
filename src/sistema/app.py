@@ -64,7 +64,7 @@ from .latido import Latido
 from .persistencia.base import Base
 from .persistencia.journal import Journal
 from .persistencia.salida import Salida
-from .pipeline import Pipeline
+from .pipeline import Pipeline, _ConjuntoAcotado
 from .respaldo import RespaldoLLM
 from .router import RouterModelos
 from .sincronizacion import Sincronizacion
@@ -134,6 +134,11 @@ class Agente:
         self._recuperador: RecuperadorProtocol | None = None
         self._router: RouterModelos | None = None
         self._intentos_mqtt: dict[tuple[str, int], int] = {}
+        self._intentos_wf_no_listo: dict[tuple[str, int], int] = {}
+        self._nonces_hitl = _ConjuntoAcotado(maxlen=5000)
+        self._nonces_lock = threading.Lock()
+        self._sensores_lock = threading.Lock()
+        self._estados_lock = threading.Lock()
         self._timers_lock = threading.Lock()
         self._timers_reencolado: set[threading.Timer] = set()
         self._servidor_obs: ServidorObservabilidad | None = None
@@ -320,6 +325,11 @@ class Agente:
             return True
         try:
             imagen = self._obtener_imagen(url)
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            log.warning("sync visión %s error HTTP %d para %s", clave, status, url)
+            # 4xx permanentes (ej. 404/410) no deben bloquear indefinidamente la cola FIFO.
+            return 400 <= status < 500 and status != 429
         except (httpx.HTTPError, OSError, ValueError) as exc:
             log.warning("sync visión %s no pudo leer imagen %s: %s", clave, url, exc)
             return False
@@ -568,16 +578,23 @@ class Agente:
             self.estado.enlace_ok = ok
             parar.wait(espera_s)
 
-    def _reencolar_diferido(self, entrante: Entrante, demora_s: float, parar: threading.Event) -> None:
+    def _reencolar_diferido(
+        self,
+        entrante: Entrante,
+        demora_s: float,
+        parar: threading.Event,
+        cola: queue.Queue[Entrante] | None = None,
+    ) -> None:
         if parar.is_set():
             return
+        destino = cola if cola is not None else self.mqtt.entrantes
 
         def _poner() -> None:
             with self._timers_lock:
                 self._timers_reencolado.discard(timer)
             if not parar.is_set():
                 try:
-                    self.mqtt.entrantes.put_nowait(entrante)
+                    destino.put_nowait(entrante)
                 except queue.Full:
                     log.error("cola de entrada llena al reencolar %s", entrante.topico)
 
@@ -587,25 +604,65 @@ class Agente:
             self._timers_reencolado.add(timer)
         timer.start()
 
-    def _worker_entrada(self, parar: threading.Event) -> None:
+    def _descartar_mqtt_en_journal(self, e: Entrante, motivo: str) -> None:
+        self.metricas.incrementar("mqtt_mensajes_fallidos")
+        try:
+            self.journal.agregar("mqtt_error", {"topico": e.topico, "mid": e.mid, "error": motivo})
+        except OSError as j_exc:
+            log.warning("no se pudo registrar mensaje fallido en journal: %s", j_exc)
+        self.mqtt.acusar(e)
+
+    def _manejar_workflow_no_listo(
+        self,
+        e: Entrante,
+        clave_msg: tuple[str, int],
+        parar: threading.Event,
+        cola: queue.Queue[Entrante],
+    ) -> None:
+        if self._workflow_listo.is_set() and not self._workflow_reinicio.is_set():
+            intentos = self._intentos_wf_no_listo.get(clave_msg, 0) + 1
+            self._intentos_wf_no_listo[clave_msg] = intentos
+            limite = max(1, self.config.max_reintentos_workflow_no_listo)
+            if intentos >= limite:
+                log.error(
+                    "mensaje %s (mid=%s) sin checkpoint tras %d reintentos; va a journal y se acusa",
+                    e.topico,
+                    e.mid,
+                    intentos,
+                )
+                self._intentos_wf_no_listo.pop(clave_msg, None)
+                self._descartar_mqtt_en_journal(e, "workflow_sin_checkpoint")
+                return
+            demora = min(0.25 * (2 ** min(intentos - 1, 3)), 2.0)
+        else:
+            demora = 0.25
+        log.debug("workflow aún no listo para %s; reintento diferido sin acuse", e.topico)
+        if cola is self.mqtt.entrantes:
+            self._reencolar_diferido(e, demora, parar)
+        else:
+            self._reencolar_diferido(e, demora, parar, cola)
+
+    def _consumir_cola_mqtt(self, cola: queue.Queue[Entrante], parar: threading.Event) -> None:
         while not parar.is_set():
             try:
-                e = self.mqtt.entrantes.get(timeout=0.5)
+                e = cola.get(timeout=0.5)
             except queue.Empty:
                 continue
             clave_msg = (e.topico, e.mid)
             try:
                 self._procesar_entrante(e)
             except WorkflowAunNoListo:
-                log.debug("workflow aún no listo para %s; reintento diferido sin acuse", e.topico)
-                self._reencolar_diferido(e, 0.25, parar)
+                self._manejar_workflow_no_listo(e, clave_msg, parar, cola)
                 continue
             except Exception as exc:
                 intentos = self._intentos_mqtt.get(clave_msg, 0) + 1
                 self._intentos_mqtt[clave_msg] = intentos
                 if intentos < max(1, self.config.max_reintentos_mqtt):
                     log.exception("falló %s (intento %d); se reintentará", e.topico, intentos)
-                    self._reencolar_diferido(e, 0.5, parar)
+                    if cola is self.mqtt.entrantes:
+                        self._reencolar_diferido(e, 0.5, parar)
+                    else:
+                        self._reencolar_diferido(e, 0.5, parar, cola)
                     continue
                 log.error(
                     "mensaje %s (mid=%s) descartado tras %d intentos (%s); va a journal y se acusa",
@@ -615,18 +672,22 @@ class Agente:
                     exc,
                 )
                 self._intentos_mqtt.pop(clave_msg, None)
-                self.metricas.incrementar("mqtt_mensajes_fallidos")
-                try:
-                    self.journal.agregar(
-                        "mqtt_error",
-                        {"topico": e.topico, "mid": e.mid, "error": str(exc)},
-                    )
-                except OSError as j_exc:
-                    log.warning("no se pudo registrar mensaje fallido en journal: %s", j_exc)
-                self.mqtt.acusar(e)
+                self._intentos_wf_no_listo.pop(clave_msg, None)
+                self._descartar_mqtt_en_journal(e, str(exc))
                 continue
             self._intentos_mqtt.pop(clave_msg, None)
+            self._intentos_wf_no_listo.pop(clave_msg, None)
             self.mqtt.acusar(e)
+
+    def _worker_entrada(self, parar: threading.Event) -> None:
+        self._consumir_cola_mqtt(self.mqtt.entrantes, parar)
+
+    def _worker_entrada_workflow(self, parar: threading.Event) -> None:
+        cola = getattr(self.mqtt, "entrantes_workflow", None)
+        if cola is None:
+            parar.wait()
+            return
+        self._consumir_cola_mqtt(cola, parar)
 
     def _worker_sensores(self, parar: threading.Event) -> None:
         cola = getattr(self.mqtt, "sensores", None)
@@ -694,11 +755,11 @@ class Agente:
         elif e.topico == Topicos.CIERRES:
             self._recibir_cierre(datos)
         elif e.topico == TOPICO_DECISION_PLANIFICADOR:
-            self._recibir_decision(datos, DecisionPlanificador, "esperar_decision")
+            self._recibir_decision(datos, DecisionPlanificador, "esperar_decision", rol="planificador")
         elif e.topico == TOPICO_DECISION_SUPERVISOR:
-            self._recibir_decision(datos, DecisionSupervisor, "esperar_supervisor")
+            self._recibir_decision(datos, DecisionSupervisor, "esperar_supervisor", rol="supervisor")
         elif e.topico == TOPICO_DECISION_INSPECTOR:
-            self._recibir_decision(datos, DecisionInspector, "esperar_inspector")
+            self._recibir_decision(datos, DecisionInspector, "esperar_inspector", rol="inspector")
 
     def _esperar_workflow(self) -> CompiledStateGraph[WorkflowState, None, WorkflowState, WorkflowState]:
         if self.sup.parar.is_set():
@@ -812,15 +873,33 @@ class Agente:
         datos: dict,
         modelo: type[Decision],
         nodo_esperado: str,
+        *,
+        rol: str | None = None,
     ) -> None:
         try:
             decision = modelo.model_validate(datos)
         except ValidationError as error:
             log.error("decisión inválida para %s: %s", nodo_esperado, error.errors(include_url=False))
             return
-        if not verificar_firma_decision(decision, self.config.hitl_hmac_secret):
+        firma_ok = verificar_firma_decision(
+            decision,
+            self.config.hitl_hmac_secret,
+            rol=rol,
+            ventana_s=self.config.hitl_ventana_s,
+        )
+        replay = False
+        if firma_ok and self.config.hitl_hmac_secret and decision.nonce:
+            clave_nonce = f"{rol or nodo_esperado}:{decision.orden_id}:{decision.nonce}"
+            with self._nonces_lock:
+                if clave_nonce in self._nonces_hitl:
+                    replay = True
+                else:
+                    self._nonces_hitl.add(clave_nonce)
+        if not firma_ok or replay:
+            motivo = "replay de nonce" if replay else "firma/aprobador inválido"
             log.warning(
-                "decisión HITL rechazada por firma/aprobador inválido en %s para %s",
+                "decisión HITL rechazada por %s en %s para %s",
+                motivo,
                 nodo_esperado,
                 decision.orden_id,
             )
@@ -830,7 +909,7 @@ class Agente:
                 "hitl_rechazada",
                 "local_codigo",
                 "hmac",
-                resultado={"nodo": nodo_esperado, "aprobador": decision.aprobador},
+                resultado={"nodo": nodo_esperado, "aprobador": decision.aprobador, "motivo": motivo},
             )
             return
         self.decisiones.registrar(
@@ -883,29 +962,32 @@ class Agente:
 
     def _estado_de_equipo(self, tag: str) -> str | None:
         """Estado de la bomba (marcha, parada, mantenimiento, disparo) de /api/estado, con caché de 10 s."""
-        t, estados = self._estados_equipo
-        if time.monotonic() - t > 10.0:
-            try:
-                estados = {b["tag"]: b["estado"] for b in self.api.estado().get("bombas", [])}
-                self._estados_equipo = (time.monotonic(), estados)
-            except Exception:
-                log.warning("no se pudo consultar el estado de los equipos; se usa el último conocido")
-                self._estados_equipo = (time.monotonic(), estados)
-        return estados.get(tag)
+        with self._estados_lock:
+            t, estados = self._estados_equipo
+            if time.monotonic() - t > 10.0:
+                try:
+                    estados = {b["tag"]: b["estado"] for b in self.api.estado().get("bombas", [])}
+                    self._estados_equipo = (time.monotonic(), estados)
+                except Exception:
+                    log.warning("no se pudo consultar el estado de los equipos; se usa el último conocido")
+                    if estados:
+                        self._estados_equipo = (time.monotonic(), estados)
+            return estados.get(tag)
 
     def _procesar_sensor(self, e: Entrante) -> None:
         if self.definicion is None:
             return
         try:
-            if self._detector_sensores is None:
-                self._detector_sensores = DetectorSostenido.desde_definicion(
-                    self.definicion,
-                    self._estado_de_equipo,
-                    self._emitir_evento,
-                    tendencia=self.tendencia.describir,
-                    historian=self.api.historian,
-                )
-            self._detector_sensores.procesar(json.loads(e.payload))
+            with self._sensores_lock:
+                if self._detector_sensores is None:
+                    self._detector_sensores = DetectorSostenido.desde_definicion(
+                        self.definicion,
+                        self._estado_de_equipo,
+                        self._emitir_evento,
+                        tendencia=self.tendencia.describir,
+                        historian=self.api.historian,
+                    )
+                self._detector_sensores.procesar(json.loads(e.payload))
         except Exception:
             log.exception("falló el procesamiento de una lectura de sensor")
 
@@ -970,21 +1052,18 @@ class Agente:
 
     def recuperar_journal_notas(self) -> None:
         """Importa a la base las notas y respuestas que quedaron en el journal con la base caída."""
-        extraidos = self.journal.extraer({"nota", "respuesta"})
-        for i, r in enumerate(extraidos):
-            try:
-                if r["tipo"] == "nota":
-                    n = NotaRecorrida.model_validate(r["datos"])
-                    self.base.registrar_nota(n.id, n.ts, n.recorrida_id, n.audio_url, n.fotos)
-                else:
-                    x = RespuestaOperador.model_validate(r["datos"])
-                    self.base.registrar_respuesta(x.id, x.mensaje_id, x.ts, x.texto)
-            except (psycopg.Error, OSError, ValueError):
-                for pendiente in extraidos[i:]:  # la base sigue caída: se reintenta más tarde
-                    self.journal.agregar(pendiente["tipo"], pendiente["datos"])
-                return
-        if extraidos:
-            log.info("journal: %d registros importados a la base", len(extraidos))
+
+        def _importar(r: dict) -> None:
+            if r["tipo"] == "nota":
+                n = NotaRecorrida.model_validate(r["datos"])
+                self.base.registrar_nota(n.id, n.ts, n.recorrida_id, n.audio_url, n.fotos)
+            else:
+                x = RespuestaOperador.model_validate(r["datos"])
+                self.base.registrar_respuesta(x.id, x.mensaje_id, x.ts, x.texto)
+
+        importados = self.journal.procesar({"nota", "respuesta"}, _importar)
+        if importados:
+            log.info("journal: %d registros importados a la base", importados)
 
     # -- ciclo de vida ------------------------------------------------------------------------------
 
@@ -1007,6 +1086,7 @@ class Agente:
         self.sup.lanzar("reloj", self._worker_reloj)
         self.sup.lanzar("enlace", self._worker_enlace)
         self.sup.lanzar("entrada", self._worker_entrada)
+        self.sup.lanzar("entrada-workflow", self._worker_entrada_workflow)
         self.sup.lanzar("sensores", self._worker_sensores)
         for i in (1, 2):  # dos plazas de seguridad en el ASR: una nota insegura no espera a otra en curso
             self.sup.lanzar(f"pipeline-seguridad-{i}", self.pipeline.correr_seguridad)
@@ -1022,6 +1102,8 @@ class Agente:
             self._timers_reencolado.clear()
         self.sup.detener()
         self.mqtt.detener()
+        self.api.close()
+        self.asr.close()
         self.base.cerrar()
 
 
