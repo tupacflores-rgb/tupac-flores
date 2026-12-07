@@ -7,10 +7,12 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md requirements.lock ./
 COPY src ./src
 RUN python -m venv /opt/venv \
-    && /opt/venv/bin/pip install --no-cache-dir .
+    && grep -vE '^(#|\s*$|pytest==|ruff==|planta-contrato )' requirements.lock > /tmp/constraints.txt \
+    && /opt/venv/bin/pip install --no-cache-dir -c /tmp/constraints.txt . \
+    && rm -f /tmp/constraints.txt
 
 FROM python:3.12-slim
 
@@ -22,6 +24,7 @@ ENV PATH=/opt/venv/bin:$PATH \
 RUN useradd --system --uid 10001 sistema \
     && mkdir -p /var/lib/sistema/journal /var/lib/sistema/fotos \
     && chown -R sistema /var/lib/sistema
+WORKDIR /var/lib/sistema
 USER sistema
 
 CMD ["python", "-m", "sistema"]

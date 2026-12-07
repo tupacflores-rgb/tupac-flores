@@ -1,6 +1,6 @@
 # Override endurecido para despliegue en producción real:
 #   docker compose -f docker-compose.yml -f docker/compose.prod.yml up -d
-# Exige credenciales explícitas (sin defaults débiles) y bloquea escalamiento de privilegios.
+# Exige credenciales explícitas (sin defaults débiles), confirmación estricta, MQTT autenticado/TLS y no-new-privileges.
 # Usar POSTGRES_SSLMODE=require solo cuando se monten certificados TLS (server.crt/server.key) y -c ssl=on en db.
 
 services:
@@ -10,10 +10,11 @@ services:
     environment:
       DATABASE_URL: postgresql://sistema:${POSTGRES_PASSWORD:?Definir POSTGRES_PASSWORD en producción}@db:5432/sistema?sslmode=${POSTGRES_SSLMODE:-prefer}
       HITL_HMAC_SECRET: ${HITL_HMAC_SECRET:?Definir HITL_HMAC_SECRET en producción}
-      MQTT_USUARIO: ${MQTT_USUARIO:-}
-      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
-      MQTT_TLS: ${MQTT_TLS:-false}
+      MQTT_USUARIO: ${MQTT_USUARIO:?Definir MQTT_USUARIO en producción}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?Definir MQTT_PASSWORD en producción}
+      MQTT_TLS: ${MQTT_TLS:-true}
       MQTT_CA_CERTS: ${MQTT_CA_CERTS:-}
+      CONFIRMACION_ESTRICTA: ${CONFIRMACION_ESTRICTA:-true}
 
   asr:
     security_opt:

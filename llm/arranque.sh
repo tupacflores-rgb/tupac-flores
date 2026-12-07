@@ -16,10 +16,20 @@ echo "llm: capas verificadas contra manifest.json"
 
 ollama serve &
 PID=$!
+trap 'kill -TERM "$PID" 2>/dev/null || true; wait "$PID"' TERM INT
+LISTO=0
 for _ in $(seq 1 60); do
-  $CLI ollama list >/dev/null 2>&1 && break
+  if ! kill -0 "$PID" 2>/dev/null; then
+    echo "llm: ollama serve terminó inesperadamente durante el arranque" >&2
+    exit 1
+  fi
+  if $CLI ollama list >/dev/null 2>&1; then
+    LISTO=1
+    break
+  fi
   sleep 1
 done
+[ "$LISTO" -eq 1 ] || { echo "llm: ollama no respondió tras 60 s" >&2; kill -TERM "$PID" 2>/dev/null || true; exit 1; }
 # Precarga del modelo principal: la primera nota real no paga la carga de los pesos.
 if [ -n "${MODELO:-}" ]; then
   # Sin razonamiento (think=false): a esta cuota cada token cuesta segundos y la precarga solo carga los pesos.

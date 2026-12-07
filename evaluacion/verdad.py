@@ -33,6 +33,7 @@ import math
 import os
 import statistics
 import sys
+import urllib.parse
 import urllib.request
 from collections import defaultdict
 from datetime import datetime
@@ -45,11 +46,14 @@ CAMPOS = ("fila", "valor", "unidad", "observacion")
 
 
 def _pedir(url: str):
+    esquema = urllib.parse.urlsplit(url).scheme.lower()
+    if esquema not in {"http", "https"}:
+        raise ValueError(f"esquema URL no permitido: {esquema!r}")
     req = urllib.request.Request(url)
     clave = os.environ.get("PLANTA_CORRECCION")
     if clave:
         req.add_header("X-Correccion", clave)
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with urllib.request.urlopen(req, timeout=30) as r:  # nosec B310
         return json.loads(r.read().decode("utf-8"))
 
 

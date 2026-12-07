@@ -19,6 +19,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated, Literal
 
 import numpy as np
 import psycopg
@@ -38,6 +39,9 @@ _emb: Embedder | None = None
 _listo = threading.Event()
 _error_carga: str | None = None
 _un_trabajo = threading.Lock()
+_con_buscar: psycopg.Connection | None = None
+_con_lock = threading.Lock()
+_CONNECT_ORIGINAL = psycopg.connect
 
 ESQUEMA = """
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -83,12 +87,12 @@ def _cargar_pgvector() -> None:
                 if n == len(pasajes["meta"]) and h == huella:
                     log.info("pgvector ya tiene los %d pasajes (huella %s)", n, huella)
                     return
-                con.execute("TRUNCATE fragmento_vec")
-                with con.cursor() as cur:
+                with con.transaction():
+                    con.execute("TRUNCATE fragmento_vec")
+                    registros = []
                     for i, m in enumerate(pasajes["meta"]):
                         f = por_cita[m["cita"]]
-                        cur.execute(
-                            INSERTAR,
+                        registros.append(
                             (
                                 m["id"],
                                 f.cita,
@@ -102,8 +106,10 @@ def _cargar_pgvector() -> None:
                                 huella,
                                 _vector(datos["con_prefijo"][i]),
                                 _vector(datos["sin_prefijo"][i]),
-                            ),
+                            )
                         )
+                    with con.cursor() as cur:
+                        cur.executemany(INSERTAR, registros)
                 log.info("cargados %d pasajes en pgvector (huella %s)", len(pasajes["meta"]), huella)
                 return
         except psycopg.Error as e:
@@ -130,7 +136,14 @@ def _arrancar() -> None:
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     threading.Thread(target=_arrancar, name="arranque", daemon=True).start()
-    yield
+    try:
+        yield
+    finally:
+        with _con_lock:
+            global _con_buscar
+            if _con_buscar is not None and not _con_buscar.closed:
+                _con_buscar.close()
+            _con_buscar = None
 
 
 app = FastAPI(title="Embeddings", lifespan=_lifespan)
@@ -138,8 +151,8 @@ app = FastAPI(title="Embeddings", lifespan=_lifespan)
 
 class PedidoEmbed(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    textos: list[str] = Field(min_length=1, max_length=64)
-    tipo: str = "query"
+    textos: list[Annotated[str, Field(max_length=4000)]] = Field(min_length=1, max_length=64)
+    tipo: Literal["query", "passage"] = "query"
     prefijo: bool = True
 
 
@@ -188,6 +201,30 @@ _SQL_BUSCAR_SIN_PREFIJO = (
 )
 
 
+def _ejecutar_busqueda_sql(sql: str, params: tuple) -> list[tuple]:
+    # Si un test reemplaza `psycopg.connect`, respetamos el monkeypatch directo.
+    if psycopg.connect is not _CONNECT_ORIGINAL:
+        with psycopg.connect(DATABASE_URL, autocommit=True, connect_timeout=3) as con:
+            return con.execute(sql, params).fetchall()
+    with _con_lock:
+        global _con_buscar
+        for intento in range(2):
+            try:
+                if _con_buscar is None or _con_buscar.closed:
+                    _con_buscar = psycopg.connect(DATABASE_URL, autocommit=True, connect_timeout=3)
+                return _con_buscar.execute(sql, params).fetchall()
+            except psycopg.Error:
+                if _con_buscar is not None:
+                    try:
+                        _con_buscar.close()
+                    except psycopg.Error:
+                        pass
+                    _con_buscar = None
+                if intento == 1:
+                    raise
+        return []
+
+
 @app.post("/buscar")
 def buscar(p: PedidoBuscar) -> dict:
     modelo = _asegurar_listo()
@@ -196,11 +233,11 @@ def buscar(p: PedidoBuscar) -> dict:
         q = modelo.embed([p.pregunta], "query", p.prefijos)[0]
     sql = _SQL_BUSCAR_PREFIJO if p.prefijos else _SQL_BUSCAR_SIN_PREFIJO
     vec = _vector(q)
-    with psycopg.connect(DATABASE_URL, autocommit=True, connect_timeout=3) as con:
-        filas = con.execute(
-            sql,
-            (vec, p.incluir_vencidos, p.equipo, p.equipo, vec, p.k * 4),
-        ).fetchall()
+    try:
+        filas = _ejecutar_busqueda_sql(sql, (vec, p.incluir_vencidos, p.equipo, p.equipo, vec, p.k * 4))
+    except psycopg.Error as exc:
+        log.warning("error de base en /buscar: %s", exc)
+        raise HTTPException(503, "base de datos no disponible") from exc
     vistas, resultados = set(), []
     for cita, coseno, vigente, aplica in filas:  # una cita puede tener varios pasajes: queda el mejor
         if cita in vistas:

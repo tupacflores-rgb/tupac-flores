@@ -34,6 +34,7 @@ PLAZAS = {"seguridad": 2, "completa": 1}
 CARRILES = tuple(PLAZAS)
 BEAM = int(os.environ.get("ASR_BEAM", "5"))
 MAX_AUDIO_BYTES = int(os.environ.get("ASR_MAX_AUDIO_BYTES", str(25 * 1024 * 1024)))
+MAX_AUDIO_DURACION_S = float(os.environ.get("ASR_MAX_AUDIO_DURACION_S", "600"))
 MAX_PROMPT_CHARS = 1000
 MAX_BEAM = 10
 
@@ -132,11 +133,13 @@ def _decodificar_y_transcribir(
         audio = decode_audio(io.BytesIO(cuerpo), sampling_rate=16000)
     except Exception as e:
         raise HTTPException(422, f"audio ilegible: {e}") from e
+    duracion = len(audio) / 16000
+    if duracion > MAX_AUDIO_DURACION_S:
+        raise HTTPException(413, f"audio excede la duración máxima permitida de {MAX_AUDIO_DURACION_S:g} s")
     with _carril[carril]:
         t0 = time.perf_counter()
         texto = _transcribir(audio, prompt, beam, rapida=carril == "seguridad")
         tiempo = time.perf_counter() - t0
-    duracion = len(audio) / 16000
     log.info(
         "[%s] transcripto %.1f s de audio en %.2f s (RTF %.2f)",
         carril,
