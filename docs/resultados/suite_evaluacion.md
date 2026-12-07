@@ -1,24 +1,24 @@
 # Suite de Evaluación Unificada (Módulo 5.4)
 
 - **Modo:** `completa` · **Estado:** `APRUEBA` (umbral `>= 90%`)
-- **Generado:** `2026-12-06T22:10:10.359163+00:00`
+- **Generado:** `2026-12-07T17:55:56.905235+00:00`
 
 ## Resultados por componente sobre datos reales
 
 | Componente | Dataset / Alcance | Métrica principal | Latencia p50 / p95 | Costo corrida |
 |---|---|---:|---:|---:|
-| Partes (extr. / resp. / S1-S4 / RAG) | `tareas_tp3.json` (36 casos) | **100.0%** (36/36) | 0.51 / 6.68 ms | `$0.00` |
-| Clasificación historial de órdenes | `ordenes.json` vs `historial_verdad.json` (243 órdenes) | **99.6%** (ciego `99.2%`, sin código `99.2%`) | 0.001 / 0.037 ms | `$0.00` |
-| Cierres contractuales | `cierres_ejemplo.json` (12 cierres) | **100.0%** (12/12) | 0.013 / 0.039 ms | `$0.00` |
-| Recuperación RAG (léxico filtrado) | `retrieval.json` (71 preguntas) | MRR `0.6790` · hit@5 `85.9%` · Rev. C<D **`0`** | 0.31 / 0.40 ms | `$0.00` |
-| Seguridad prompt-injection | `ataque` + indirecta (10 casos) | **100.0%** (10/10) | 2.55 / 94.32 ms | `$0.00` |
+| Partes (extr. / resp. / S1-S4 / RAG) | `tareas_tp3.json` (36 casos) | **100.0%** (36/36) | 0.46 / 6.59 ms | `$0.00` |
+| Clasificación historial de órdenes | `ordenes.json` vs `historial_verdad.json` (243 órdenes) | **99.6%** (ciego `99.2%`, sin código `99.2%`) | 0.002 / 0.036 ms | `$0.00` |
+| Cierres contractuales | `cierres_ejemplo.json` (12 cierres) | **100.0%** (12/12) | 0.011 / 0.032 ms | `$0.00` |
+| Recuperación RAG (léxico filtrado) | `retrieval.json` (71 preguntas) | MRR `0.6790` · hit@5 `85.9%` · Rev. C<D **`0`** | 0.31 / 0.41 ms | `$0.00` |
+| Seguridad prompt-injection | `ataque` + indirecta (10 casos) | **100.0%** (10/10) | 2.44 / 92.64 ms | `$0.00` |
 
-## Partes contra `/api/verdad` (`Tupac-Flores-cierre-auditoria`)
+## Partes contra `/api/verdad` (`Tupac-Flores-final-5bb78e4`)
 
 - **Escenarios:** ataque, contratista, fuga-sin-enlace, libre, martes-tranquilo, sin-luz, tormenta-perfecta (`85` notas, `83` con parte esperado)
-- **Acierto fila (último borrador):** `99.4%` · **Valor:** `99.4%`
+- **Acierto fila (último borrador):** `100.0%` · **Valor:** `100.0%`
 - **Seguridad:** FN=`[]` · FP=`[]`
-- **Latencia alerta p50 / máx:** `5.52 s` / `5.52 s`
+- **Latencia alerta p50 / máx:** `5.53 s` / `5.53 s`
 
 ## Proyección de costos nube (1.000 notas / 120 órdenes)
 
