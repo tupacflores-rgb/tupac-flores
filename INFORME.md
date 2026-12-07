@@ -242,7 +242,7 @@ corridas finales del corrector el respaldo no se llamó ni una vez. Detalle en `
 - **Evaluación contra `/api/verdad`:** `evaluacion/verdad.py` lo lee y reporta aciertos por campo, preguntas y falsos positivos/negativos (`docs/resultados/verdad.md`, sobre la corrida de control: 13 notas, muestra chica); además del corrector oficial y `evaluacion/extraccion.py`.
 - **Respaldo con LLM:** medido solo sobre 30 casos generados (53 % de valor exacto) y sin ejercitarse en el corrector.
 - **WER de `small` contra `turbo`:** solo se midió `small` (102 audios).
-- **Repositorio:** `tupacflores-rgb/tupac-flores` (D11); `origin/main` pendiente de push manual.
+- **Repositorio:** `tupacflores-rgb/tupac-flores` (D11), sincronizado en `origin/main`.
 
 ## Conclusión: por qué estos modelos
 

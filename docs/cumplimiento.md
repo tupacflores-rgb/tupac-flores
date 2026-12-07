@@ -1,4 +1,6 @@
-# Matriz de cumplimiento · Entrega 1
+# Matriz de cumplimiento · Entrega 1 (snapshot histórico)
+
+> Nota: este documento refleja el estado al cierre de la Entrega 1 (todo local). Para la arquitectura híbrida final (Entregas 2, 3 y Final), ver [README.md](../README.md) e [INFORME.md](../INFORME.md).
 
 Requisitos del **Enunciado (Opción A)** y del **Anexo de la Entrega 1** contra el estado real del repositorio, con la
 evidencia de cada uno. Revisión hecha leyendo el código, los tests y las corridas; no se cambió código para escribirla.
