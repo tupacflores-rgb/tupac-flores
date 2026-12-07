@@ -354,9 +354,9 @@ def _evaluar_tareas_locales(catalogo: Catalogo) -> dict:
 
 
 def _costos_proyectados() -> dict:
-    # Mismas referencias medidas en evaluacion/matriz_capacidades.py (sin llamadas de red en CI).
-    costo_analisis = calcular_costo_usd("gemini-3.5-flash-lite", 688, 144)
-    costo_vision = calcular_costo_usd("gemini-3.5-flash-lite", 1151, 46)
+    # Mismas referencias medidas en evaluacion/matriz_capacidades.py (2026-12-07, sin llamadas de red en CI).
+    costo_analisis = calcular_costo_usd("gemini-3.5-flash-lite", 743, 156)
+    costo_vision = calcular_costo_usd("gemini-3.5-flash-lite", 1166, 44)
     costo_por_orden = round(costo_analisis + 0.40 * costo_vision, 8)
     hibrida = presupuesto_mil_notas(0.0, costo_por_orden, 120.0)
     degradada = presupuesto_mil_notas(0.0, 0.0, 120.0)

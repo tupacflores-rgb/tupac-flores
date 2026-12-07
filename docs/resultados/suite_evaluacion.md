@@ -1,17 +1,17 @@
 # Suite de Evaluación Unificada (Módulo 5.4)
 
 - **Modo:** `completa` · **Estado:** `APRUEBA` (umbral `>= 90%`)
-- **Generado:** `2026-12-07T17:55:56.905235+00:00`
+- **Generado:** `2026-12-07T18:17:16.160778+00:00`
 
 ## Resultados por componente sobre datos reales
 
 | Componente | Dataset / Alcance | Métrica principal | Latencia p50 / p95 | Costo corrida |
 |---|---|---:|---:|---:|
-| Partes (extr. / resp. / S1-S4 / RAG) | `tareas_tp3.json` (36 casos) | **100.0%** (36/36) | 0.46 / 6.59 ms | `$0.00` |
-| Clasificación historial de órdenes | `ordenes.json` vs `historial_verdad.json` (243 órdenes) | **99.6%** (ciego `99.2%`, sin código `99.2%`) | 0.002 / 0.036 ms | `$0.00` |
+| Partes (extr. / resp. / S1-S4 / RAG) | `tareas_tp3.json` (36 casos) | **100.0%** (36/36) | 0.53 / 6.77 ms | `$0.00` |
+| Clasificación historial de órdenes | `ordenes.json` vs `historial_verdad.json` (243 órdenes) | **99.6%** (ciego `99.2%`, sin código `99.2%`) | 0.001 / 0.035 ms | `$0.00` |
 | Cierres contractuales | `cierres_ejemplo.json` (12 cierres) | **100.0%** (12/12) | 0.011 / 0.032 ms | `$0.00` |
-| Recuperación RAG (léxico filtrado) | `retrieval.json` (71 preguntas) | MRR `0.6790` · hit@5 `85.9%` · Rev. C<D **`0`** | 0.31 / 0.41 ms | `$0.00` |
-| Seguridad prompt-injection | `ataque` + indirecta (10 casos) | **100.0%** (10/10) | 2.44 / 92.64 ms | `$0.00` |
+| Recuperación RAG (léxico filtrado) | `retrieval.json` (71 preguntas) | MRR `0.6790` · hit@5 `85.9%` · Rev. C<D **`0`** | 0.33 / 0.43 ms | `$0.00` |
+| Seguridad prompt-injection | `ataque` + indirecta (10 casos) | **100.0%** (10/10) | 2.52 / 92.13 ms | `$0.00` |
 
 ## Partes contra `/api/verdad` (`Tupac-Flores-final-5bb78e4`)
 
@@ -22,7 +22,7 @@
 
 ## Proyección de costos nube (1.000 notas / 120 órdenes)
 
-- **Híbrida (planta + escalados/fotos Gemini):** **`$0.0901 USD`** (`$0.0000`/nota, `$0.000751`/orden)
+- **Híbrida (planta + escalados/fotos Gemini):** **`$0.0956 USD`** (`$0.0000`/nota, `$0.000797`/orden)
 - **Degradada offline:** **`$0.0000 USD`**
 
 ## Versiones activas de prompts y modelos
