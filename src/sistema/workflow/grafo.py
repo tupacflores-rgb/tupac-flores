@@ -111,13 +111,22 @@ MAX_REINTENTOS_REVISION = 2
 
 
 def validar_citas(citas: list[str], evidencia_rag: list[dict[str, object]]) -> list[str]:
-    """Devuelve las citas que no están entre los fragmentos recuperados."""
-    disponibles = {cita for evidencia in evidencia_rag if isinstance((cita := evidencia.get("cita")), str)}
+    """Devuelve errores para citas ausentes en la evidencia recuperada o marcadas como no vigentes."""
     if not citas:
         return ["El análisis no contiene citas recuperadas."]
-    return [
-        f"La cita {cita} no está en la evidencia RAG recuperada." for cita in citas if cita not in disponibles
-    ]
+    vigencia_por_cita: dict[str, bool] = {}
+    for evidencia in evidencia_rag:
+        cita = evidencia.get("cita")
+        if isinstance(cita, str):
+            vigente = evidencia.get("vigente", True) is not False
+            vigencia_por_cita[cita] = vigencia_por_cita.get(cita, False) or vigente
+    errores: list[str] = []
+    for cita in citas:
+        if cita not in vigencia_por_cita:
+            errores.append(f"La cita {cita} no está en la evidencia RAG recuperada.")
+        elif not vigencia_por_cita[cita]:
+            errores.append(f"La cita {cita} corresponde a un documento no vigente.")
+    return errores
 
 
 def validar_repuestos(orden: OrdenBorrador, equipo: str, lista_materiales: dict[str, list[str]]) -> list[str]:
@@ -195,6 +204,7 @@ def _nodo_analizar_escalado(
                 "titulo": resultado.fragmento.titulo,
                 "texto": resultado.fragmento.texto[:1200],
                 "puntaje": resultado.puntaje,
+                "vigente": getattr(resultado.fragmento, "vigente", True),
             }
             for resultado in resultados
         ]
