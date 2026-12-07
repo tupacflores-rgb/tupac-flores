@@ -200,23 +200,24 @@ def test_c03_servidor_observabilidad_expone_salud_metricas_y_trazas():
     hilo = threading.Thread(target=srv.correr, args=(parar,), daemon=True)
     hilo.start()
     base = f"http://127.0.0.1:{srv.puerto}"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(f"{base}/salud", timeout=2) as r:
+        with opener.open(f"{base}/salud", timeout=2) as r:
             assert r.status == 200 and json.loads(r.read())["ok"] is True
 
         with pytest.raises(urllib.error.HTTPError) as exc503:
-            urllib.request.urlopen(f"{base}/listo", timeout=2)
+            opener.open(f"{base}/listo", timeout=2)
         assert exc503.value.code == 503
 
         listo_flag["ok"] = True
-        with urllib.request.urlopen(f"{base}/listo", timeout=2) as r:
+        with opener.open(f"{base}/listo", timeout=2) as r:
             assert r.status == 200 and json.loads(r.read())["listo"] is True
 
-        with urllib.request.urlopen(f"{base}/metrics", timeout=2) as r:
+        with opener.open(f"{base}/metrics", timeout=2) as r:
             texto = r.read().decode("utf-8")
             assert "sistema_notas_recibidas 3" in texto
 
-        with urllib.request.urlopen(f"{base}/trazas/CORR-1", timeout=2) as r:
+        with opener.open(f"{base}/trazas/CORR-1", timeout=2) as r:
             trazas = json.loads(r.read())
             assert trazas["correlation_id"] == "CORR-1" and len(trazas["trazas"]) == 1
     finally:

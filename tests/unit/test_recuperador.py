@@ -59,16 +59,28 @@ def test_referencia():
 def test_suite_oficial_mejora_la_linea_de_base(r):
     """Con la suite de 71 preguntas: sin Rev. C antes que D y al menos tan bueno como BM25 (hit@5 0,845)."""
     import json
+    import os
+    from pathlib import Path
 
-    suite_ruta = (
+    candidatos = [
+        DOCS.parents[3]
+        / "Context"
+        / "academia2026-tp"
+        / "datos"
+        / "documentos"
+        / "evaluacion"
+        / "retrieval.json",
         DOCS.parents[3]
         / "Context"
         / "Clon del REPO"
         / "datos"
         / "documentos"
         / "evaluacion"
-        / "retrieval.json"
-    )
+        / "retrieval.json",
+    ]
+    if base := os.environ.get("PLANTA_DATOS_DIR"):
+        candidatos.insert(0, Path(base) / "datos" / "documentos" / "evaluacion" / "retrieval.json")
+    suite_ruta = next((p for p in candidatos if p.exists()), candidatos[0])
     if not suite_ruta.exists():
         pytest.skip("la suite oficial no está en el repo (Context/ no se versiona)")
     suite = json.loads(suite_ruta.read_text(encoding="utf-8"))

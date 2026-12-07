@@ -1,4 +1,5 @@
 import json
+import os
 from decimal import Decimal
 from pathlib import Path
 
@@ -12,9 +13,19 @@ from sistema.workflow.certificacion import (
 )
 
 RAIZ = Path(__file__).resolve().parents[2]
-CIERRES_EJEMPLO = (
-    RAIZ / "Context" / "Clon del REPO" / "datos" / "documentos" / "contrato" / "cierres_ejemplo.json"
-)
+
+
+def _buscar_cierres_ejemplo() -> Path:
+    candidatos = [
+        RAIZ / "Context" / "academia2026-tp" / "datos" / "documentos" / "contrato" / "cierres_ejemplo.json",
+        RAIZ / "Context" / "Clon del REPO" / "datos" / "documentos" / "contrato" / "cierres_ejemplo.json",
+    ]
+    if base := os.environ.get("PLANTA_DATOS_DIR"):
+        candidatos.insert(0, Path(base) / "datos" / "documentos" / "contrato" / "cierres_ejemplo.json")
+    return next((p for p in candidatos if p.exists()), candidatos[0])
+
+
+CIERRES_EJEMPLO = _buscar_cierres_ejemplo()
 
 
 def test_cierre_valido_certificado_ct_svp_2025():
