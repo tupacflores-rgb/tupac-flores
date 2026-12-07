@@ -22,11 +22,14 @@ FROM ollama/ollama:${OLLAMA_VERSION}
 COPY --from=modelos /modelos /modelos
 COPY llm/arranque.sh /arranque.sh
 RUN groupadd --system --gid 10004 ollama \
-    && useradd --system --uid 10004 --gid 10004 ollama \
+    && useradd --system --uid 10004 --gid 10004 --home-dir /home/ollama --create-home ollama \
+    && mkdir -p /home/ollama/.ollama \
+    && chown -R ollama:ollama /home/ollama \
     && chmod 0755 /arranque.sh \
     && chmod -R a+rX,go-w /modelos
 USER ollama
-ENV OLLAMA_MODELS=/modelos \
+ENV HOME=/home/ollama \
+    OLLAMA_MODELS=/modelos \
     OLLAMA_HOST=0.0.0.0:11434 \
     OLLAMA_NUM_PARALLEL=1 \
     OLLAMA_MAX_LOADED_MODELS=1 \
