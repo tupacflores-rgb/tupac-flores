@@ -130,8 +130,12 @@ class Fotos:
                 log.warning("no se pudo consultar ruta de foto %s en base: %s", url, exc)
         if not ruta_str:
             return None
-        ruta = Path(ruta_str)
-        if not ruta.is_file():
+        try:
+            raiz = self._dir.resolve()
+            ruta = Path(ruta_str).resolve()
+        except OSError:
+            return None
+        if not ruta.is_relative_to(raiz) or not ruta.is_file():
             return None
         try:
             return ruta.read_bytes()
@@ -184,7 +188,11 @@ class Fotos:
         ext = ext if ext in EXTENSIONES else ".bin"
         destino = self._dir / sha[:2] / f"{sha}{ext}"
         if destino.exists() and destino.stat().st_size == len(contenido):
-            return destino  # la misma foto otra vez: un solo archivo
+            try:
+                os.utime(destino, None)
+            except OSError:
+                pass
+            return destino  # la misma foto otra vez: un solo archivo (refresca mtime para retención)
         destino.parent.mkdir(parents=True, exist_ok=True)
         temporal = destino.with_suffix(destino.suffix + f".{os.getpid()}.tmp")
         with open(temporal, "wb") as f:

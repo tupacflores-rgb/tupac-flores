@@ -41,10 +41,39 @@ def a_structured_tools(tools: dict[str, Herramienta]) -> list[StructuredTool]:
     return [_como_structured_tool(h) for h in tools.values()]
 
 
+_VARS_ENTORNO_MCP = frozenset(
+    {
+        "PATH",
+        "SYSTEMROOT",
+        "COMSPEC",
+        "PATHEXT",
+        "WINDIR",
+        "HOME",
+        "USERPROFILE",
+        "TEMP",
+        "TMP",
+        "LANG",
+        "LC_ALL",
+        "PYTHONPATH",
+        "PYTHONUTF8",
+        "PLANTA_URL",
+        "EMB_URL",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+    }
+)
+
+
 def parametros_servidor_mcp(env: dict[str, str] | None = None) -> dict:
     """Conexión stdio al servidor MCP propio (`python -m sistema.herramientas.servidor_mcp`)."""
     src = str(Path(__file__).resolve().parents[2])
-    entorno = {**os.environ, **(env or {})}
+    entorno = {k: v for k, v in os.environ.items() if k in _VARS_ENTORNO_MCP}
+    if env:
+        entorno.update(env)
     entorno["PYTHONPATH"] = os.pathsep.join(filter(None, [src, entorno.get("PYTHONPATH", "")]))
     return {
         "transport": "stdio",

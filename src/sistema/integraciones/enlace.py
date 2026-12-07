@@ -17,13 +17,16 @@ log = logging.getLogger("sistema.enlace")
 
 
 def enlace_arriba(proxy: str, destino: str, timeout_s: float = 3.0) -> bool:
-    host, _, puerto = proxy.rpartition(":")
+    host, sep, puerto = proxy.rpartition(":")
+    if not sep or not host or not puerto:
+        return False
     try:
-        with socket.create_connection((host, int(puerto)), timeout=timeout_s) as s:
+        puerto_int = int(puerto)
+        with socket.create_connection((host, puerto_int), timeout=timeout_s) as s:
             s.settimeout(timeout_s)
             s.sendall(f"CONNECT {destino} HTTP/1.1\r\nHost: {destino}\r\n\r\n".encode())
             respuesta = s.recv(64)
-    except OSError:
+    except (OSError, ValueError):
         return False
     return respuesta.startswith(b"HTTP/")
 

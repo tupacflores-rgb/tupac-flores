@@ -191,6 +191,10 @@ class RegistroMetricas:
         return "\n".join(lineas) + ("\n" if lineas else "")
 
 
+class _HTTPServerDaemon(ThreadingHTTPServer):
+    daemon_threads = True
+
+
 class ServidorObservabilidad:
     """Servidor HTTP interno (`ThreadingHTTPServer`) para `/salud`, `/listo`, `/metrics` y `/trazas/<id>`."""
 
@@ -208,7 +212,7 @@ class ServidorObservabilidad:
         self._trazador = trazador
         self._salud_fn = salud_fn
         self._listo_fn = listo_fn
-        self._httpd = ThreadingHTTPServer((host, puerto), self._crear_handler())
+        self._httpd = _HTTPServerDaemon((host, puerto), self._crear_handler())
 
     @property
     def puerto(self) -> int:
@@ -218,6 +222,8 @@ class ServidorObservabilidad:
         srv = self
 
         class Handler(BaseHTTPRequestHandler):
+            timeout = 5.0
+
             def log_message(self, format: str, *args: object) -> None:
                 return
 

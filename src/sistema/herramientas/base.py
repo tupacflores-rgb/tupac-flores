@@ -41,6 +41,7 @@ class ErrorDeDatos(Exception):
 
 
 _TRANSITORIOS = (httpx.TransportError, httpx.HTTPStatusError, TimeoutError)
+_POOL_TOOLS = cf.ThreadPoolExecutor(max_workers=8, thread_name_prefix="tool-exec")
 
 
 class Herramienta:
@@ -108,12 +109,10 @@ class Herramienta:
         )
 
     def _con_timeout(self, fn: Callable[[Entrada], Any], entrada: Entrada) -> Any:
-        # Sin `with`: al salir del contexto el pool esperaría al hilo y el timeout no cortaría nada.
-        pool = cf.ThreadPoolExecutor(max_workers=1)
-        futuro = pool.submit(fn, entrada)
+        # Pool compartido acotado: evita crear un ThreadPoolExecutor por invocación y fuga ilimitada de hilos.
+        futuro = _POOL_TOOLS.submit(fn, entrada)
         try:
             return futuro.result(timeout=self.timeout_s)
         except cf.TimeoutError as e:
+            futuro.cancel()
             raise TimeoutError(f"superó {self.timeout_s:g} s") from e
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)

@@ -5,7 +5,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .config import Config
 
 
 @dataclass(frozen=True)
@@ -192,9 +196,24 @@ MODELOS: dict[str, VersionModelo] = {
 }
 
 
-def resumen_versiones() -> dict[str, object]:
+def resumen_versiones(config: Config | None = None) -> dict[str, object]:
     """Devuelve la instantánea serializable de versiones de prompts y modelos activos."""
+    if config is None:
+        from .config import Config as _Config
+
+        config = _Config.desde_entorno()
+    modelos_activos = {
+        k: v.a_dict()
+        for k, v in {
+            **MODELOS,
+            "llm_respaldo": replace(MODELOS["llm_respaldo"], modelo=config.llm_modelo),
+            "nube_primario": replace(MODELOS["nube_primario"], modelo=config.gemini_modelo_analisis),
+            "nube_escalamiento": replace(
+                MODELOS["nube_escalamiento"], modelo=config.gemini_modelo_escalamiento
+            ),
+        }.items()
+    }
     return {
         "prompts": {k: v.a_dict() for k, v in PROMPTS.items()},
-        "modelos": {k: v.a_dict() for k, v in MODELOS.items()},
+        "modelos": modelos_activos,
     }

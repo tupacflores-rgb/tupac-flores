@@ -70,20 +70,36 @@ Posterior = Callable[[NotaRecorrida, str, Deteccion | None], None]
 class _Cola:
     """Cola de un carril. `corta_primero`: sale la más corta primero (con tope de espera); si no, FIFO."""
 
-    def __init__(self, api: PlantaApi, corta_primero: bool):
+    def __init__(self, api: PlantaApi, corta_primero: bool, max_items: int = 1000):
         self._api = api
         self._corta = corta_primero
+        self._max_items = max(10, int(max_items))
         self._items: list[_Pendiente] = []
+        self._en_medicion: set[int] = set()
         self._cv = threading.Condition()
 
     def poner(self, p: _Pendiente) -> None:
         with self._cv:
+            if len(self._items) >= self._max_items:
+                descartada = self._items.pop(0)
+                descartada.audio = None
+                log.error("cola de pipeline llena (%d); se descarta %s", self._max_items, descartada.nota.id)
             self._items.append(p)
             self._cv.notify()
 
     def __len__(self) -> int:
         with self._cv:
             return len(self._items)
+
+    def _reclamar_para_medir(self, items: list[_Pendiente]) -> list[_Pendiente]:
+        reclamados: list[_Pendiente] = []
+        with self._cv:
+            for p in items:
+                pid = id(p)
+                if p.duracion is None and pid not in self._en_medicion:
+                    self._en_medicion.add(pid)
+                    reclamados.append(p)
+        return reclamados
 
     def siguiente(self, espera_s: float = 0.5) -> _Pendiente | None:
         with self._cv:
@@ -93,10 +109,17 @@ class _Cola:
                 return None
             copia = list(self._items)
         if self._corta:
-            self._medir(copia)
+            self._medir(self._reclamar_para_medir(copia))
             ahora = time.monotonic()
             viejas = [p for p in copia if ahora - p.t_recibida > ESPERA_MAX_S]
-            elegida = viejas[0] if viejas else min(copia, key=lambda p: (p.duracion, p.t_recibida))
+            elegida = (
+                viejas[0]
+                if viejas
+                else min(
+                    copia,
+                    key=lambda p: (p.duracion if p.duracion is not None else float("inf"), p.t_recibida),
+                )
+            )
         else:
             elegida = copia[0]
         with self._cv:
@@ -109,13 +132,17 @@ class _Cola:
     def _medir(self, items: list[_Pendiente]) -> None:
         """Bajar el audio es barato (LAN, <0,1 s) y da la duración sin transcribir."""
         for p in items:
-            if p.duracion is None:
-                try:
-                    p.audio = self._api.descargar(p.nota.audio_url) if p.nota.audio_url else b""
-                    p.duracion = duracion_wav(p.audio) if p.audio else 0.0
-                except Exception as e:  # sin audio bajado se atiende al final
-                    log.warning("no se pudo bajar el audio de %s para ordenar la cola: %s", p.nota.id, e)
-                    p.duracion = float("inf")
+            try:
+                if p.duracion is None:
+                    try:
+                        p.audio = self._api.descargar(p.nota.audio_url) if p.nota.audio_url else b""
+                        p.duracion = duracion_wav(p.audio) if p.audio else 0.0
+                    except Exception as e:  # sin audio bajado se atiende al final
+                        log.warning("no se pudo bajar el audio de %s para ordenar la cola: %s", p.nota.id, e)
+                        p.duracion = float("inf")
+            finally:
+                with self._cv:
+                    self._en_medicion.discard(id(p))
 
 
 class _ConjuntoAcotado:
@@ -202,7 +229,9 @@ class Pipeline:
                 continue
             try:
                 atender(p.nota, p.t_recibida, p.audio)
+                p.audio = None
             except CorteDePresupuesto as e:
+                p.audio = None
                 log.error("nota %s (%s) cortada, no se reintenta: %s", p.nota.id, carril, e)
             except Exception as e:
                 if p.intento >= self._max_intentos:

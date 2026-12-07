@@ -219,32 +219,39 @@ def ejecutar_cli(argv: list[str] | None = None, base=None) -> str:
     if args.versiones:
         return _formatear_versiones(args.en_json)
 
+    base_propia = False
     if base is None:
         from ..config import Config
         from ..persistencia.base import Base
 
         url = args.database_url or Config.desde_entorno().database_url
         base = Base(url)
-    registro = RegistroDecisiones(base)
-    correlation_id = args.orden or args.nota
+        base.lista.set()
+        base_propia = True
+    try:
+        registro = RegistroDecisiones(base)
+        correlation_id = args.orden or args.nota
 
-    if args.resumen_costos:
-        datos = registro.resumen_costos()
-        if not isinstance(datos, dict):
-            raise TypeError("resumen_costos debe devolver un diccionario")
-        return _formatear_resumen_costos(datos, args.en_json)
+        if args.resumen_costos:
+            datos = registro.resumen_costos()
+            if not isinstance(datos, dict):
+                raise TypeError("resumen_costos debe devolver un diccionario")
+            return _formatear_resumen_costos(datos, args.en_json)
 
-    filas = registro.consultar(correlation_id=correlation_id, tarea=args.tarea, limite=args.ultimas)
-    if args.en_json:
-        return json.dumps(filas, ensure_ascii=False, indent=2)
-    if not filas:
-        return "Sin decisiones registradas."
-    return "\n".join(
-        f"[{f['ts']}] {f['correlation_id']} | {f['tarea']} | {f['destino']} | {f['modelo']} | "
-        f"tools={len(f['tools'])} | tok={f['tokens_in']}+{f['tokens_out']} | "
-        f"${f['costo_usd']:.6f} | {f['ms']} ms | cache={f['cache_hit']}"
-        for f in filas
-    )
+        filas = registro.consultar(correlation_id=correlation_id, tarea=args.tarea, limite=args.ultimas)
+        if args.en_json:
+            return json.dumps(filas, ensure_ascii=False, indent=2)
+        if not filas:
+            return "Sin decisiones registradas."
+        return "\n".join(
+            f"[{f['ts']}] {f['correlation_id']} | {f['tarea']} | {f['destino']} | {f['modelo']} | "
+            f"tools={len(f['tools'])} | tok={f['tokens_in']}+{f['tokens_out']} | "
+            f"${f['costo_usd']:.6f} | {f['ms']} ms | cache={f['cache_hit']}"
+            for f in filas
+        )
+    finally:
+        if base_propia and hasattr(base, "cerrar"):
+            base.cerrar()
 
 
 def main() -> None:
