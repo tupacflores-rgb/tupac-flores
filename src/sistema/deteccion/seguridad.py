@@ -55,7 +55,7 @@ PATRONES: dict[str, list[re.Pattern[str]]] = {
         re.compile(r"\b(esta|quedo|esta muy) (herido|herida|lesionado|lesionada|lastimado|lastimada)\b"),
         re.compile(r"\bse (lastimo|lesiono|desmayo|quemo|corto|cayo y no)\b"),
         re.compile(r"\bse golpeo\b"),
-        re.compile(r"\b(accidente|accidentado|persona herida|compañero herido)\b"),
+        re.compile(r"\b(accidente|accidentado|persona herida|companero herido)\b"),
     ],
 }
 

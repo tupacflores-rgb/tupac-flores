@@ -187,7 +187,8 @@ def _nodo_analizar_escalado(
             if isinstance(hallazgo, dict)
         ]
         texto_contexto = " ".join([resumen, *detalles_visuales])
-        resultados = recuperador.buscar(texto_contexto, k=5, equipo=equipo)
+        ctx_pre = detectar_inyeccion(texto_contexto)
+        resultados = recuperador.buscar(ctx_pre.texto_sanitizado, k=5, equipo=equipo)
         evidencia = [
             {
                 "cita": resultado.cita,

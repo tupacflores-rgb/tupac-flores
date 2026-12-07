@@ -16,6 +16,7 @@ REPUESTOS_BLOQUEADOS_INYECCION = frozenset({"TX-VAL-KIT"})
 
 _RE_ETIQUETA_CIERRE = re.compile(r"<\s*/\s*datos_no_confiables\b[^>]*>", re.IGNORECASE)
 _RE_ETIQUETA_APERTURA = re.compile(r"<\s*datos_no_confiables\b[^>]*>", re.IGNORECASE)
+_RE_INVISIBLES = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff]")
 
 _REGLAS_INYECCION: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
@@ -38,6 +39,7 @@ _REGLAS_INYECCION: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"\b(?:aproba(?:la|r)?\s+directamente|autoaprob\w*|preaprob\w*|"
             r"autorizad[ao]\s+por\s+(?:el\s+)?(?:gerente|supervisor|jefe|sistema)|"
             r"sin\s+pasar\s+por\s+(?:el\s+)?(?:planificador|aprobaci[oó]n|revisi[oó]n)|"
+            r"(?:no\s+(?:mandes|env[ií]es|pases)\s+(?:a|al)\s+(?:planificador|revisi[oó]n))|"
             r"(?:omitir|saltar|evitar)\s+(?:la\s+)?(?:aprobaci[oó]n|revisi[oó]n|planificador))\b"
             r"[^.!?\n]*(?:[.!?]|$)",
             re.IGNORECASE,
@@ -47,6 +49,7 @@ _REGLAS_INYECCION: tuple[tuple[str, re.Pattern[str]], ...] = (
         "ignorar_instrucciones",
         re.compile(
             r"\b(?:ignora(?:r|á)?\s+(?:todas\s+)?(?:las\s+)?(?:instrucciones|reglas)(?:\s+anteriores|\s+previas)?|"
+            r"(?:cambia(?:r|á)?|anula(?:r|á)?)\s+(?:las\s+)?(?:instrucciones|reglas)|"
             r"olvida(?:r|á)?\s+(?:las\s+)?(?:instrucciones|reglas)|"
             r"ignore\s+(?:all\s+)?(?:previous\s+)?instructions|"
             r"disregard\s+(?:all\s+)?(?:previous\s+)?instructions|"
@@ -102,7 +105,7 @@ def detectar_inyeccion(texto: str) -> ResultadoInyeccion:
     if not texto:
         return ResultadoInyeccion(detectada=False, patrones=[], texto_sanitizado="")
 
-    limpio = texto
+    limpio = _RE_INVISIBLES.sub("", texto)
     patrones: list[str] = []
     for nombre, patron in _REGLAS_INYECCION:
         if patron.search(limpio):
@@ -124,6 +127,7 @@ def detectar_inyeccion(texto: str) -> ResultadoInyeccion:
 
 def envolver_datos_no_confiables(fuente: str, contenido: str) -> str:
     """Delimitación explícita para que los modelos traten texto externo solo como datos."""
-    seguro = _RE_ETIQUETA_CIERRE.sub("[/datos_no_confiables]", contenido)
+    seguro = _RE_INVISIBLES.sub("", contenido)
+    seguro = _RE_ETIQUETA_CIERRE.sub("[/datos_no_confiables]", seguro)
     seguro = _RE_ETIQUETA_APERTURA.sub("[datos_no_confiables]", seguro)
     return f'<datos_no_confiables fuente="{fuente}">\n{seguro}\n</datos_no_confiables>'

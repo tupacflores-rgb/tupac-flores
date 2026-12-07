@@ -30,9 +30,11 @@ class CircuitBreaker:
         umbral_fallos: int = 3,
         ventana_enfriamiento_s: float = 30.0,
         reloj: Callable[[], float] = time.monotonic,
+        sonda_timeout_s: float = 60.0,
     ):
         self._umbral = max(1, int(umbral_fallos))
         self._ventana_s = max(0.1, float(ventana_enfriamiento_s))
+        self._sonda_timeout_s = max(1.0, float(sonda_timeout_s))
         self._reloj = reloj
         self._lock = threading.Lock()
         self._estado: EstadoCircuito = "cerrado"
@@ -41,6 +43,7 @@ class CircuitBreaker:
         self._aperturas = 0
         self._rechazos = 0
         self._sonda_en_curso = False
+        self._sonda_desde = 0.0
 
     def estado(self) -> EstadoCircuito:
         with self._lock:
@@ -59,13 +62,20 @@ class CircuitBreaker:
                     return False
                 self._estado = "semi_abierto"
                 self._sonda_en_curso = True
+                self._sonda_desde = self._reloj()
                 return True
-            # semi_abierto: permite una sola sonda por vez para no inundar un servicio en recuperación.
-            if not self._sonda_en_curso:
+            # semi_abierto: permite una sola sonda por vez; libera si la sonda expiró sin reporte.
+            if not self._sonda_en_curso or (self._reloj() - self._sonda_desde) >= self._sonda_timeout_s:
                 self._sonda_en_curso = True
+                self._sonda_desde = self._reloj()
                 return True
             self._rechazos += 1
             return False
+
+    def liberar_sonda(self) -> None:
+        """Libera una sonda en curso si fue abortada antes de invocar al servicio remoto."""
+        with self._lock:
+            self._sonda_en_curso = False
 
     def registrar_exito(self) -> None:
         with self._lock:

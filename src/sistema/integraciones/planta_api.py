@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -13,7 +14,20 @@ log = logging.getLogger("sistema.planta_api")
 class PlantaApi:
     def __init__(self, base_url: str, timeout_s: float = 5.0):
         # trust_env=False: sim y asr están en la misma red de planta; nunca salen por el proxy del enlace.
+        self._base_url = base_url
+        parsed = urlsplit(base_url)
+        self._origen = (parsed.scheme.lower(), parsed.netloc.lower())
         self._http = httpx.Client(base_url=base_url, timeout=timeout_s, trust_env=False)
+
+    def close(self) -> None:
+        self._http.close()
+
+    def _validar_ruta_descarga(self, ruta: str) -> None:
+        partes = urlsplit(ruta)
+        if not partes.scheme and not partes.netloc:
+            return
+        if (partes.scheme.lower(), partes.netloc.lower()) != self._origen:
+            raise ValueError(f"descarga rechazada fuera del origen permitido ({self._base_url}): {ruta}")
 
     def planta(self) -> dict:
         """Equipos, nombres informales, sensores y límites de alarma."""
@@ -45,6 +59,7 @@ class PlantaApi:
 
     def descargar(self, ruta: str, timeout_s: float = 2.0, reintentos: int = 1) -> bytes:
         """Baja el audio o una foto. Timeout corto y un reintento: el camino de seguridad no puede esperar."""
+        self._validar_ruta_descarga(ruta)
         ultimo: Exception | None = None
         for intento in range(reintentos + 1):
             try:

@@ -409,16 +409,21 @@ class RouterModelos:
             )
         modelo = self._config.gemini_modelo_vision
         mime = _detectar_mime_imagen(bytes_imagen, url)
+        url_segura = envolver_datos_no_confiables(
+            "url_foto", detectar_inyeccion(url or "sin_url").texto_sanitizado
+        )
+        sonda_reportada = False
         try:
             resp = self._invocar_gemini_con_backoff(
                 modelo,
-                f"Analizá esta foto del equipo (referencia: {url or 'sin_url'}).",
+                f"Analizá esta foto del equipo.\nReferencia:\n{url_segura}",
                 _SCHEMA_VISION,
                 system_instruction=_SYSTEM_VISION,
                 imagen=bytes_imagen,
                 mime_type=mime,
             )
             self.breaker.registrar_exito()
+            sonda_reportada = True
             datos = resp.datos_json if isinstance(resp.datos_json, dict) else {}
             hallazgo = HallazgoVisual(
                 estado="completa",
@@ -455,6 +460,7 @@ class RouterModelos:
             return hallazgo
         except ErrorGemini as exc:
             self.breaker.registrar_fallo()
+            sonda_reportada = True
             self.ultimo_origen = "fallback_local"
             log.warning("fallback local en visión (%s) para %s: %s", modelo, correlation_id, exc)
             self._encolar_offline(
@@ -476,6 +482,9 @@ class RouterModelos:
                 },
             )
             return HallazgoVisual(estado="pendiente", severidad="desconocida", error=str(exc))
+        finally:
+            if not sonda_reportada:
+                self.breaker.liberar_sonda()
 
     def _sanitizar_contexto_analisis(
         self,
@@ -686,13 +695,17 @@ class RouterModelos:
             {"name": "historial_ordenes", "args": {"equipo": equipo, "ordenes": len(historial_compacto)}},
         ]
 
+        prompt_info = PROMPTS["analisis_escalado"]
         clave_cache = clave_canonica(
             "analisis",
+            self._config.gemini_modelo_analisis,
+            prompt_info.sha256,
             equipo,
             texto_contexto.strip().lower(),
             sorted(citas_disponibles),
+            historial_compacto,
+            sorted(tareas_base_sintoma) if tareas_base_sintoma is not None else None,
         )
-        prompt_info = PROMPTS["analisis_escalado"]
         if not errores_previos:
             cacheado = self._cache.obtener(clave_cache)
             if isinstance(cacheado, tuple) and len(cacheado) == 2:
@@ -716,25 +729,29 @@ class RouterModelos:
                 return dict(prop_cache), list(ev_cache)
 
         if self._gemini is not None and self._enlace_ok() and evidencia_compacta and self.breaker.permitir():
-            prompt, inyecciones = self._sanitizar_contexto_analisis(
-                evento,
-                texto_contexto,
-                equipo,
-                evidencia_compacta,
-                historial_compacto,
-                codigos_validos,
-                errores_previos,
-            )
-            propuesta = self._intentar_analisis_nube(
-                prompt,
-                citas_disponibles,
-                codigos_validos,
-                inyecciones,
-                tools_ctx,
-                correlation_id,
-                tareas_con_repuestos_bloqueados(materiales),
-                tareas_base_sintoma,
-            )
+            try:
+                prompt, inyecciones = self._sanitizar_contexto_analisis(
+                    evento,
+                    texto_contexto,
+                    equipo,
+                    evidencia_compacta,
+                    historial_compacto,
+                    codigos_validos,
+                    errores_previos,
+                )
+                propuesta = self._intentar_analisis_nube(
+                    prompt,
+                    citas_disponibles,
+                    codigos_validos,
+                    inyecciones,
+                    tools_ctx,
+                    correlation_id,
+                    tareas_con_repuestos_bloqueados(materiales),
+                    tareas_base_sintoma,
+                )
+            except Exception:
+                self.breaker.liberar_sonda()
+                raise
             if propuesta is not None:
                 self.ultimo_origen = "nube"
                 self._cache.guardar(clave_cache, (propuesta, evidencia_rag))

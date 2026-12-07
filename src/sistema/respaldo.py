@@ -161,15 +161,15 @@ class RespaldoLLM:
         sesion = SesionNota(nota_id, "llm", self._presupuesto, self._registro)
         try:
             salida = self._modelo(cat).invoke(mensajes, config={"callbacks": [CallbackConsumo(sesion)]})
+            if isinstance(salida, dict):
+                salida = ParteLLM.model_validate(salida)
+            elif not isinstance(salida, ParteLLM):  # el esquema restringido al catálogo -> ParteLLM
+                salida = ParteLLM(filas=[FilaParte(**f.model_dump()) for f in salida.filas])
         except Exception as e:  # sin servicio, timeout, JSON inválido o presupuesto: no se frena la nota
             log.warning("respaldo LLM no disponible para %s: %s", nota_id, e)
             sesion.cerrar()
             return None
         consumo = sesion.cerrar()
-        if isinstance(salida, dict):
-            salida = ParteLLM.model_validate(salida)
-        elif not isinstance(salida, ParteLLM):  # el esquema restringido al catálogo -> ParteLLM de FilaParte
-            salida = ParteLLM(filas=[FilaParte(**f.model_dump()) for f in salida.filas])
         if self._decisiones is not None:
             prompt_info = PROMPTS["extraccion_parte"]
             self._decisiones.registrar(
@@ -209,6 +209,8 @@ class RespaldoLLM:
     ) -> Resultado | None:
         """Respuesta del operador que el intérprete no entendió: devuelve el parte completo corregido."""
         actual = "; ".join(_describir(f) for f in filas if f.tag)
+        actual_limpio = detectar_inyeccion(actual).texto_sanitizado
+        actual_envuelto = envolver_datos_no_confiables("parte_actual", actual_limpio)
         resp_limpia = detectar_inyeccion(respuesta).texto_sanitizado
         dato_envuelto = envolver_datos_no_confiables("respuesta_operador", resp_limpia)
         salida = self._invocar(
@@ -216,7 +218,7 @@ class RespaldoLLM:
                 ("system", prompt_sistema(cat)),
                 (
                     "human",
-                    f"Parte actual: {actual}\nEl operador respondió:\n{dato_envuelto}\n"
+                    f"Parte actual:\n{actual_envuelto}\nEl operador respondió:\n{dato_envuelto}\n"
                     "Devolvé el parte completo con lo que el operador corrige. Si solo confirma o no corrige "
                     "nada, devolvé el parte actual sin cambios.",
                 ),
